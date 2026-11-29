@@ -256,8 +256,72 @@ function togglePause(m){
   if (!v) return false;
   if (v.paused){ m.userData.userPaused = false; v.play().catch(() => {}); }
   else { m.userData.userPaused = true; v.pause(); }
+  flashIcon(m, v.paused);
   return true;
 }
+
+// 止めた・動かしたことが分かるように、動画の上に「⏸」「▶」を少しだけ出す
+const iconCv = document.createElement('canvas'); iconCv.width = iconCv.height = 128;
+const iconTex = new THREE.CanvasTexture(iconCv); iconTex.colorSpace = THREE.SRGBColorSpace;
+const icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: iconTex, transparent: true, depthTest: false }));
+icon.renderOrder = 1000; icon.scale.setScalar(0.12); icon.visible = false;
+scene.add(icon);
+let iconT = 0;
+const bs = new THREE.Sphere(), camP = new THREE.Vector3();
+function flashIcon(m, paused){
+  const g = iconCv.getContext('2d');
+  g.clearRect(0, 0, 128, 128);
+  g.fillStyle = 'rgba(0,0,0,0.55)'; g.beginPath(); g.arc(64, 64, 60, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#fff';
+  if (paused){ g.fillRect(40, 34, 16, 60); g.fillRect(72, 34, 16, 60); }
+  else { g.beginPath(); g.moveTo(46, 32); g.lineTo(98, 64); g.lineTo(46, 96); g.closePath(); g.fill(); }
+  iconTex.needsUpdate = true;
+  if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+  bs.copy(m.geometry.boundingSphere).applyMatrix4(m.matrixWorld);
+  A.camera.getWorldPosition(camP);
+  icon.position.copy(bs.center).lerp(camP, 0.15);          // 動画の真ん中の少し手前
+  icon.visible = true; icon.material.opacity = 1; iconT = performance.now();
+}
+
+// ---------- 手（コントローラーなし）：動画を軽くつまんですぐ離すと、止める／動かす ----------
+//   つまんだまま動かせば、今まで通り動かせる。手の形を読めるように、VRに入るとき手の情報も使わせてもらう
+if (navigator.xr && navigator.xr.requestSession){
+  const origReq = navigator.xr.requestSession.bind(navigator.xr);
+  navigator.xr.requestSession = (mode, init = {}) => {
+    init.optionalFeatures = [...new Set([...(init.optionalFeatures || []), 'hand-tracking'])];
+    return origReq(mode, init);
+  };
+}
+const tap = [null, null];
+[0, 1].forEach(i => {
+  const c = renderer.xr.getController(i);
+  c.addEventListener('connected', e => {
+    const src = e.data;
+    c.userData.isHand = !!(src && (src.hand || (src.profiles || []).some(p => /hand/i.test(p))));
+  });
+  c.addEventListener('disconnected', () => { c.userData.isHand = false; });
+  // つかむ処理（xr.js）のあとに呼ばれる
+  c.addEventListener('selectstart', () => {
+    const m = c.userData.held;
+    tap[i] = null;
+    if (!c.userData.isHand || !m || !m.userData.video) return;
+    m.updateMatrixWorld(true);
+    tap[i] = { m, t: performance.now(), mat: m.matrixWorld.clone(), pos: new THREE.Vector3().setFromMatrixPosition(m.matrixWorld) };
+  });
+  // 離す処理（xr.js）のあとに呼ばれる
+  c.addEventListener('selectend', () => {
+    const tp = tap[i];
+    tap[i] = null;
+    if (!tp || A.twoHand || !A.photos.includes(tp.m)) return;
+    const m = tp.m;
+    m.updateMatrixWorld(true);
+    const moved = new THREE.Vector3().setFromMatrixPosition(m.matrixWorld).distanceTo(tp.pos);
+    if (performance.now() - tp.t > 350 || moved > 0.03) return;   // 長くつまんだ・動かした → ふつうの移動
+    tp.mat.decompose(m.position, m.quaternion, m.scale);          // 壁に吸い付いたりしないよう、元の場所に戻す
+    m.updateMatrixWorld(true);
+    togglePause(m);
+  });
+});
 // 動画も写真と同じく、離れても・斜めから見てもくっきり見えるようにする
 //   （縮小版を毎コマ作って、なめらかに縮める＋斜めでもぼやけにくくする。Questの負担は少し増える）
 function sharpen(m){
@@ -272,6 +336,10 @@ function sharpen(m){
 const prevRender = renderer.render.bind(renderer);
 renderer.render = (s, cam) => {
   for (const m of A.photos) if (m.userData.video) sharpen(m);
+  if (icon.visible){                                          // 「⏸」「▶」は1秒ほどで消す
+    const k = (performance.now() - iconT) / 1000;
+    if (k > 1) icon.visible = false; else icon.material.opacity = Math.min(1, 2.5 * (1 - k));
+  }
   if (renderer.xr.isPresenting){
     [0, 1].forEach(i => {
       const c = renderer.xr.getController(i), gp = c.userData.gamepad;
