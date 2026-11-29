@@ -256,7 +256,7 @@ function togglePause(m){
   if (!v) return false;
   if (v.paused){ m.userData.userPaused = false; v.play().catch(() => {}); }
   else { m.userData.userPaused = true; v.pause(); }
-  flashIcon(m, v.paused);
+  if (v.paused) flashIcon(m, true);      // 止めたときだけ印を出す（動き出したのは見れば分かる）
   return true;
 }
 
