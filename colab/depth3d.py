@@ -12,6 +12,7 @@
 #   切り抜きのAIも2種類から選べる（start(matte='ma2') のように指定）
 #     'ma2'：MatAnyone 2（2026年）。前のコマを覚えながら切り抜くので、体が欠けにくく、ちらつきにくい
 #     'rvm'：Robust Video Matting（2021年）。これまでのもの
+#   顔：start(face=True)（はじめから）で、顔の範囲は切り抜きで消さず、ふくらみを弱めて奥行きAIの顔の形を出す
 import os, sys, subprocess, collections, time, warnings
 import numpy as np
 from PIL import Image
@@ -29,6 +30,8 @@ MATTE_AI = 'ma2'         # 'ma2'（MatAnyone 2）か 'rvm'（Robust Video Mattin
 MA2_SHORT = 720          # MatAnyone 2 に渡すコマの短い辺（切り抜きの細かさ。大きいほど細かいが遅い）
 _ma2 = None
 _seg = None
+FACE_FIX = True          # 顔の範囲は切り抜きで消さず、ふくらみを弱めて奥行きAIの形（鼻・口・あご）を出す
+_H = None
 
 # 読み取り専用のコマをAIに渡すときに出る注意書き（結果には影響しない）を出さない
 warnings.filterwarnings('ignore', message='The given NumPy array is not writable')
@@ -158,6 +161,57 @@ def _ma2_model():
         from matanyone2 import MatAnyone2
         _ma2 = MatAnyone2.from_pretrained('PeiqingYang/MatAnyone2').to('cuda').eval()
     return _ma2
+
+
+def _heads():
+    """顔の範囲を見つける部品（heads.py）を、いつも最新にして読み込む"""
+    global _H
+    if _H is None:
+        import importlib, urllib.request
+        p = '/content/heads.py'
+        try:
+            urllib.request.urlretrieve('https://raw.githubusercontent.com/noshukukangen-lgtm/pop-photo-room/main/colab/heads.py'
+                                       f'?t={int(time.time())}', p)
+        except Exception:
+            if not os.path.exists(p):
+                raise
+        if '/content' not in sys.path:
+            sys.path.insert(0, '/content')
+        import heads
+        _H = importlib.reload(heads)
+        print('顔を見つけるAI（Keypoint R-CNN）を準備中…')
+        _H._model()
+    return _H
+
+
+class FaceFix:
+    """動画の1コマずつ：顔を見つけて追いかけ、切り抜きの欠けを埋め、顔の形を奥行きAIに合わせる"""
+    def __init__(self):
+        self.on = FACE_FIX
+        if self.on:
+            self.H = _heads()
+            self.tr = self.H.Tracker()
+        self.seen = 0
+
+    def warm(self, frames):
+        """ループ動画：最後の数コマを先に見ておき、つなぎ目で顔の直し方が急に変わらないようにする"""
+        if self.on:
+            for f in frames:
+                self.tr(self.H.find(f))
+
+    def track(self, f):
+        if not self.on:
+            return []
+        t = self.tr(self.H.find(f))
+        if t:
+            self.seen += 1
+        return t
+
+    def mask(self, al, t):
+        return self.H.fill(al, self.H.solid(t)) if self.on and t else al
+
+    def shape(self, D, B, al, t):
+        return self.H.reshape(D, B, al, t) if self.on and t else (D, B)
 
 
 def _person_mask(frame):
@@ -394,12 +448,18 @@ def encode_3d(frames, alpha, out, fps, log=print, loop=True):
         sh.lo = float(np.mean([np.percentile(r, 2) for r in smp]))
         sh.hi = float(np.mean([np.percentile(r, 98) for r in smp]))
         del smp
+    ff = FaceFix()
+    if loop:
+        ff.warm(frames[max(0, n - 8):])
     log(f'全部のコマ（{n} コマ）の奥行きを作っています…')
     D = np.empty((n, qh, dw), np.float32)
     Bs = np.empty((n, bq, dw), np.float32)
     t0 = time.time()
     for i, r in enumerate(depth_iter((frames[k] for k in range(n)), h, w)):
+        t = ff.track(frames[i])
+        alpha[i] = ff.mask(alpha[i], t)
         d, bb = sh(r, alpha[i])
+        d, bb = ff.shape(d, bb, alpha[i], t)
         D[i] = cv2.resize(d, (dw, qh), interpolation=cv2.INTER_AREA)
         Bs[i] = cv2.resize(bb, (dw, bq), interpolation=cv2.INTER_AREA)
         if i % 48 == 47 or i == n - 1:
@@ -418,6 +478,8 @@ def encode_3d(frames, alpha, out, fps, log=print, loop=True):
         return (run(x) + run(x[::-1])[::-1]) / 2 if n >= 3 else x
     # Depth Pro 2 はもともと揺れが少ないので、奥行きはならさずにそのまま使う（くっきりさを残す）
     D, Bs = (smooth(D) if DEPTH_AI == 'v2' else D), smooth(Bs)
+    if ff.on:
+        log(f'顔の形を合わせたコマ：{ff.seen} / {n}')
     log('動画にしています…')
     enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24',
                             '-s', f'{w}x{h + h // 2}', '-framerate', f'{fps}', '-i', 'pipe:0']
@@ -459,6 +521,7 @@ def make_full_3d(path, t, log, box, half=None):
                            ['-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-shortest', out],
                            stdin=subprocess.PIPE)
     matter = Matter(h, w)
+    ff = FaceFix()
     sh = Shaper(h)
     pD = pB = None
     fb = w * h * 3
@@ -479,7 +542,10 @@ def make_full_3d(path, t, log, box, half=None):
     try:
         for raw in depth_iter(frames(), h, w):
             f, al = q.popleft()
+            t = ff.track(f)
+            al = ff.mask(al, t)
             D, B = sh(raw, al)
+            D, B = ff.shape(D, B, al, t)
             # Depth Pro 2 はもともと揺れが少ないので、奥行きはならさない（くっきりさを残す）
             pD, pB = (_ema(pD, D) if DEPTH_AI == 'v2' else D), _ema(pB, B)
             if n == 0:
@@ -547,11 +613,14 @@ def to_3d(path, loop=True, log=print):
     return out
 
 
-def start(upload=True, depth=None, size=None, matte=None):
+def start(upload=True, depth=None, size=None, matte=None, face=None):
     """loop_tool の画面で、VR180以外は全部のコマで立体になる動画を作るようにして開く
     depth：'pro2'（Depth Pro 2）か 'v2'（Depth Anything V2）。size：Depth Pro 2 の大きさ 's'・'b'・'l'・'h'
-    matte：'ma2'（MatAnyone 2）か 'rvm'（Robust Video Matting）"""
-    global DEPTH_AI, PRO2_SIZE, _pro2, MATTE_AI
+    matte：'ma2'（MatAnyone 2）か 'rvm'（Robust Video Matting）
+    face：True なら顔の範囲は切り抜きで消さず、顔の形を奥行きAIに合わせる"""
+    global DEPTH_AI, PRO2_SIZE, _pro2, MATTE_AI, FACE_FIX
+    if face is not None:
+        FACE_FIX = bool(face)
     if depth:
         DEPTH_AI = depth
     if matte:
@@ -570,4 +639,6 @@ def start(upload=True, depth=None, size=None, matte=None):
     print('切り抜きAIと奥行きAIを準備しています…（初回は数分）')
     load_matte()
     load_depth()
+    if FACE_FIX:
+        _heads()
     lt.start(upload=upload)
