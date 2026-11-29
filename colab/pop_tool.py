@@ -1,6 +1,8 @@
 # pop_tool.py — 写真から、アプリ用の「〜_pop.png」を作る（Colab用）
 #   左半分＝写真、右半分＝ 赤:奥行き上位8bit / 緑:奥行き下位8bit / 青:切り抜き
-#   切り抜き：BiRefNet_HR、奥行き：Depth-Anything-V2-Large
+#   切り抜き：BiRefNet_HR
+#   奥行き：Depth Pro 2（Apple・2026年11月。くっきり・写真のカメラ情報も使う）か Depth-Anything-V2-Large（これまで）
+#     start(depth='pro2', size='l') のように選ぶ。Depth Pro 2 の学習済みデータは研究目的の利用条件
 #
 # 使い方（Colabのセルで）:
 #   !pip -q install timm kornia einops pillow-heif
@@ -9,7 +11,7 @@
 #
 #   upload=True ：その場で写真をアップロードして、できたものはまとめてzipでダウンロード（Googleドライブにはさわらない）
 #   upload=False：マイドライブ/kirinuki/input_images の写真を処理して output_pop に保存
-import os, io, zipfile
+import os, io, sys, json, zipfile, subprocess, numbers
 import numpy as np
 from PIL import Image, ImageOps, PngImagePlugin
 
@@ -17,6 +19,8 @@ LONG_SIDE = 3072     # 出力の長辺（大きすぎるとQuestのブラウザ�
 MODEL_SIZE = 2048    # 切り抜きAIに入れる大きさ
 DEPTH_SIZE = 1022    # 奥行きAIに入れる大きさ（14の倍数）
 SKIP_DONE = True     # もうできている写真は飛ばす
+DEPTH_AI = 'pro2'    # 'pro2'（Depth Pro 2）か 'v2'（Depth-Anything-V2-Large）
+PRO2_SIZE = 'l'      # Depth Pro 2 の大きさ：'s'・'b'・'l'（おすすめ）・'h'（最大）
 IMG_EXT = ('.jpg', '.jpeg', '.png', '.heic', '.heif', '.webp')
 
 try:
@@ -25,7 +29,39 @@ try:
 except Exception:
     pass
 
-_cut = _depth = None
+_cut = _depth = _pro2 = None
+_pro2_long = 1536    # Depth Pro 2 に渡す写真の長い辺（GPUのメモリで決める）
+
+
+def _run(cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        tail = '\n'.join((r.stdout + r.stderr).strip().splitlines()[-15:])
+        raise RuntimeError(f'部品を入れられませんでした：{" ".join(cmd[:6])}…\n{tail}')
+
+
+def _pro2_model():
+    """Depth Pro 2 を入れて読み込む（初回は数分）"""
+    global _pro2, _pro2_long
+    if _pro2 is None:
+        import torch
+        try:
+            import depth_pro_2  # noqa: F401
+        except ImportError:
+            _run([sys.executable, '-m', 'pip', 'install', '-q', '--no-deps',
+                  'git+https://github.com/apple-aiml-research/ml-depth-pro-2.git'])
+            _run([sys.executable, '-m', 'pip', 'install', '-q', 'av>=14.1', 'pillow-heif', 'timm>=1.0.27,<1.1'])
+            import importlib
+            importlib.invalidate_caches()
+        from depth_pro_2 import create_model_and_transforms
+        p = torch.cuda.get_device_properties(0)
+        mem = p.total_memory / 2**30
+        bf16 = torch.cuda.get_device_capability(0)[0] >= 8      # T4 は bfloat16 に非対応なので float16
+        _pro2_long = 2048 if mem >= 20 else 1536
+        print(f'奥行きAI（Depth Pro 2・{PRO2_SIZE.upper()}）を準備中…（GPU：{p.name}・写真は長い辺 {_pro2_long} で計算）')
+        _pro2 = create_model_and_transforms(f'depthpro2-{PRO2_SIZE}',
+                                            precision=torch.bfloat16 if bf16 else torch.float16)
+    return _pro2
 
 
 def _models():
@@ -36,7 +72,7 @@ def _models():
         print('切り抜きAI（BiRefNet_HR）を準備中…')
         _cut = AutoModelForImageSegmentation.from_pretrained('ZhengPeng7/BiRefNet_HR', trust_remote_code=True)
         _cut = _cut.eval().cuda().half()
-    if _depth is None:
+    if _depth is None and DEPTH_AI == 'v2':
         print('奥行きAI（Depth-Anything-V2-Large）を準備中…')
         name = 'depth-anything/Depth-Anything-V2-Large-hf'
         _depth = (AutoImageProcessor.from_pretrained(name),
@@ -55,6 +91,44 @@ def _mask(img):
         p = cut(x)[-1].sigmoid()[0, 0].float().cpu().numpy()
     m = Image.fromarray((p * 255).astype(np.uint8)).resize(img.size, Image.BILINEAR)
     return np.asarray(m)
+
+
+def _f35(path):
+    """写真に記録された焦点距離（35mm換算）。なければ None"""
+    try:
+        from PIL import ExifTags
+        f = Image.open(path).getexif().get_ifd(ExifTags.IFD.Exif).get(ExifTags.Base.FocalLengthIn35mmFilm)
+        return float(f) if isinstance(f, numbers.Real) and f > 0 else None
+    except Exception:
+        return None
+
+
+def _depthmap_pro2(img, f35):
+    """Depth Pro 2 の奥行き。0〜1（大きいほど手前）と、本当の距離（メートル）の目安"""
+    import torch
+    import torch.nn.functional as F
+    model, tf = _pro2_model()
+    small = img.copy()
+    small.thumbnail((_pro2_long, _pro2_long), Image.LANCZOS)
+    a = np.asarray(small)
+    f_px = None
+    if f35:                                            # カメラの情報があれば、本当の距離がより正確になる
+        f_px = f35 * np.hypot(a.shape[1], a.shape[0]) / np.hypot(36, 24)
+    with torch.no_grad():
+        p = model.infer(tf(a), f_px=f_px)
+    inv = p['inverse_depth'].float()
+    inv = F.interpolate(inv[None, None], size=(img.height, img.width), mode='bicubic', align_corners=False)[0, 0]
+    d = np.nan_to_num(inv.cpu().numpy(), nan=0.0, posinf=0.0, neginf=0.0)
+    lo, hi = np.percentile(d, 0.5), np.percentile(d, 99.5)
+    d = np.clip((d - lo) / max(1e-9, hi - lo), 0, 1)
+    meters = None
+    if p.get('depth') is not None:
+        m = p['depth'].float().cpu().numpy()
+        m = m[np.isfinite(m)]
+        if m.size:
+            meters = {'near': float(np.percentile(m, 2)), 'far': float(np.percentile(m, 98)),
+                      'focal_from_photo': bool(f35)}
+    return d, meters
 
 
 def _depthmap(img):
@@ -77,17 +151,31 @@ def make_pop(src_path, out_path):
     img.thumbnail((LONG_SIDE, LONG_SIDE), Image.LANCZOS)
     w, h = img.size
     mask = _mask(img)
-    d16 = (_depthmap(img) * 65535).round().astype(np.uint16)
+    meters = None
+    if DEPTH_AI == 'pro2':
+        d, meters = _depthmap_pro2(img, _f35(src_path))
+    else:
+        d = _depthmap(img)
+    d16 = (d * 65535).round().astype(np.uint16)
     right = np.dstack([(d16 >> 8).astype(np.uint8), (d16 & 255).astype(np.uint8), mask])
     out = Image.new('RGB', (w * 2, h))
     out.paste(img, (0, 0))
     out.paste(Image.fromarray(right, 'RGB'), (w, 0))
     info = PngImagePlugin.PngInfo()
     info.add_text('Software', 'pop-photo-room')
+    info.add_text('pop-depth-ai', 'depth-pro-2' if DEPTH_AI == 'pro2' else 'depth-anything-v2')
+    if meters:                                         # 本当の距離の目安（あとでアプリが実物どおりの厚みにするのに使う）
+        info.add_text('pop-depth-meters', json.dumps(meters))
     out.save(out_path, pnginfo=info, compress_level=6)
 
 
-def start(upload=False):
+def start(upload=False, depth=None, size=None):
+    """depth：'pro2'（Depth Pro 2）か 'v2'（Depth-Anything-V2-Large）。size：Depth Pro 2 の大きさ 's'・'b'・'l'・'h'"""
+    global DEPTH_AI, PRO2_SIZE, _pro2
+    if depth:
+        DEPTH_AI = depth
+    if size and size != PRO2_SIZE:
+        PRO2_SIZE, _pro2 = size, None
     if upload:
         in_dir, out_dir = '/content/pop_in', '/content/pop_out'
         os.makedirs(in_dir, exist_ok=True); os.makedirs(out_dir, exist_ok=True)
@@ -107,13 +195,17 @@ def start(upload=False):
         in_dir, out_dir = f'{base}/input_images', f'{base}/output_pop'
         os.makedirs(in_dir, exist_ok=True); os.makedirs(out_dir, exist_ok=True)
 
+    if DEPTH_AI == 'pro2':          # 部品の版の都合で、Depth Pro 2 を先に準備する
+        _pro2_model()
+    _models()
     names = sorted(f for f in os.listdir(in_dir) if f.lower().endswith(IMG_EXT))
     if not names:
         print('写真がありません')
         return
     done = []
     for i, n in enumerate(names, 1):
-        out = os.path.join(out_dir, os.path.splitext(n)[0] + '_pop.png')
+        tag = '_pro2' if DEPTH_AI == 'pro2' else ''
+        out = os.path.join(out_dir, os.path.splitext(n)[0] + tag + '_pop.png')
         if SKIP_DONE and os.path.exists(out):
             print(f'[{i}/{len(names)}] {n}：できているので飛ばします'); done.append(out); continue
         try:
