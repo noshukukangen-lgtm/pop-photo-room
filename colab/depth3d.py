@@ -34,6 +34,14 @@ _seg = None
 warnings.filterwarnings('ignore', message='The given NumPy array is not writable')
 
 
+def _run(cmd):
+    """部品を入れるコマンドを実行する。失敗したら、理由（最後の数行）を見せて止まる"""
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        tail = '\n'.join((r.stdout + r.stderr).strip().splitlines()[-15:])
+        raise RuntimeError(f'部品を入れられませんでした：{" ".join(cmd[:6])}…\n{tail}')
+
+
 def _gpu_info():
     import torch
     p = torch.cuda.get_device_properties(0)
@@ -135,13 +143,16 @@ def depth_single(frames):
 def _ma2_model():
     global _ma2
     if _ma2 is None:
+        src = '/content/MatAnyone2'
         try:
             import matanyone2  # noqa: F401
         except ImportError:
-            # Colabにもともと入っている部品を壊さないよう、足りないものだけ入れる
-            subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--no-deps',
-                            'git+https://github.com/pq-yang/MatAnyone2.git'], check=True)
-            subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'hydra-core>=1.3.2', 'omegaconf', 'einops'], check=True)
+            # pip で入れると組み立てに失敗することがあるので、プログラムを取ってきてそのまま読み込む
+            if not os.path.isdir(os.path.join(src, 'matanyone2')):
+                _run(['git', 'clone', '-q', '--depth', '1', 'https://github.com/pq-yang/MatAnyone2.git', src])
+            _run([sys.executable, '-m', 'pip', 'install', '-q', 'hydra-core>=1.3.2', 'omegaconf', 'einops'])
+            if src not in sys.path:
+                sys.path.insert(0, src)
             import importlib
             importlib.invalidate_caches()
         from matanyone2 import MatAnyone2
