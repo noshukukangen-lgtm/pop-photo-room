@@ -69,6 +69,7 @@ uniform sampler2D map;
 uniform float uDepthS, uRelief, uInflate, uRef;
 varying vec2 vUv;
 varying vec3 vWorld;
+varying vec3 vLocal;
 float dvSRGB(float x){ return x < 0.0031308 ? x * 12.92 : 1.055 * pow(x, 1.0 / 2.4) - 0.055; }
 void main(){
   vUv = uv;
@@ -76,6 +77,7 @@ void main(){
   float d = dvSRGB(texture2D(map, vec2(2.0 / 3.0 + uv.x / 3.0, 1.0 / 6.0 + uv.y / 6.0)).r);
   float b = dvSRGB(texture2D(map, vec2(2.0 / 3.0 + uv.x / 3.0, uv.y / 6.0)).r) * 0.3;
   p.z = uDepthS * (uRef + (d - uRef) * uRelief) + uInflate * b;
+  vLocal = p;
   vWorld = (modelMatrix * vec4(p, 1.0)).xyz;
   gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
 }`;

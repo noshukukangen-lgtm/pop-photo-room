@@ -37,6 +37,43 @@ async function analyzeWithAI(file, label){
   }
 }
 
+// PNGに書いてある文字の情報（Colabが書いた「顔の範囲」など）を読む。画像の本体より前にあるので、そこまでだけ読む
+async function pngText(file){
+  const out = {};
+  try {
+    const latin = new TextDecoder('latin1');
+    let pos = 8;
+    for (let k = 0; k < 64 && pos + 8 <= file.size; k++){
+      const hd = new DataView(await file.slice(pos, pos + 8).arrayBuffer());
+      const len = hd.getUint32(0);
+      const type = String.fromCharCode(hd.getUint8(4), hd.getUint8(5), hd.getUint8(6), hd.getUint8(7));
+      if (type === 'IDAT' || type === 'IEND') break;
+      if ((type === 'tEXt' || type === 'iTXt') && len < 1e6){
+        const data = new Uint8Array(await file.slice(pos + 8, pos + 8 + len).arrayBuffer());
+        const z = data.indexOf(0);
+        if (z > 0){
+          const key = latin.decode(data.subarray(0, z));
+          if (type === 'tEXt') out[key] = latin.decode(data.subarray(z + 1));
+          else if (data[z + 1] === 0){                 // 圧縮していない iTXt
+            let p = data.indexOf(0, z + 3) + 1;
+            p = data.indexOf(0, p) + 1;
+            if (p > 0) out[key] = new TextDecoder().decode(data.subarray(p));
+          }
+        }
+      }
+      pos += 12 + len;
+    }
+  } catch (e) {}
+  return out;
+}
+function headsFrom(meta){
+  try {
+    const a = JSON.parse(meta['pop-heads'] || 'null');
+    if (!Array.isArray(a)) return null;
+    return a.filter(h => [h.cx, h.cy, h.rx, h.ry].every(Number.isFinite)).map(h => ({ cx: h.cx, cy: h.cy, rx: h.rx, ry: h.ry }));
+  } catch (e) { return null; }
+}
+
 // Colabで作った「〜_pop.png」 → AIを使わず、中のデータをそのまま使う
 //   左半分＝写真、右半分＝ 赤:奥行き上位8bit / 緑:奥行き下位8bit / 青:切り抜き
 async function readPopFile(file, label){
@@ -95,7 +132,9 @@ async function readPopFile(file, label){
   lctx.imageSmoothingQuality = 'high';
   lctx.drawImage(img, 0, 0, W, H, 0, 0, pw, ph);
   img.src = '';               // 大きな元画像を手放す
-  return { src: lc, width: W, height: H, G, M, gw, gh, maskCanvas };
+  const heads = headsFrom(await pngText(file));
+  if (heads) A.note(`${label}：Colabで見つけた顔 ${heads.length} 人`);
+  return { src: lc, width: W, height: H, G, M, gw, gh, maskCanvas, heads };
 }
 
 // =====================================================================

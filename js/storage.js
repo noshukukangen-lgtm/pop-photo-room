@@ -131,6 +131,7 @@ async function saveNew(m){
     mask: await toBlob(maskCv, 'image/png'),
     width: photoCv.width, height: photoCv.height,
     G: u.G, M: u.M, gw: u.gw, gh: u.gh,
+    heads: u.headsColab ? u.heads : null,      // Colabで見つけた顔の範囲（横顔も分かる）
     cut: !!u.cut, pinned: !!u.pinned, rel: relOf(m), time: Date.now(),
   };
   await dbPut(rec);
