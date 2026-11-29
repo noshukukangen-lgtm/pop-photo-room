@@ -9,6 +9,9 @@
 #   奥行きのAIは2種類から選べる（start(depth='pro2') のように指定）
 #     'pro2'：Depth Pro 2（Apple・2026年11月）。輪郭がくっきり、コマごとの揺れが少ない。学習済みデータは研究目的の利用条件
 #     'v2'  ：Depth Anything V2（2024年）。これまでのもの
+#   切り抜きのAIも2種類から選べる（start(matte='ma2') のように指定）
+#     'ma2'：MatAnyone 2（2026年）。前のコマを覚えながら切り抜くので、体が欠けにくく、ちらつきにくい
+#     'rvm'：Robust Video Matting（2021年）。これまでのもの
 import os, sys, subprocess, collections, time, warnings
 import numpy as np
 from PIL import Image
@@ -22,6 +25,10 @@ PRO2_LONG = 1024         # Depth Pro 2 に渡すコマの長い辺。アプリ�
 _depth = None
 _pro2 = None
 _pro2_win = (16, 4)      # まとめて見るコマ数と、となりの組と重ねるコマ数（GPUのメモリで決める）
+MATTE_AI = 'ma2'         # 'ma2'（MatAnyone 2）か 'rvm'（Robust Video Matting）
+MA2_SHORT = 720          # MatAnyone 2 に渡すコマの短い辺（切り抜きの細かさ。大きいほど細かいが遅い）
+_ma2 = None
+_seg = None
 
 # 読み取り専用のコマをAIに渡すときに出る注意書き（結果には影響しない）を出さない
 warnings.filterwarnings('ignore', message='The given NumPy array is not writable')
@@ -119,6 +126,130 @@ def depth_single(frames):
         with torch.no_grad():
             return [_inv(model.infer(tf(_pro2_input(f)))['inverse_depth'], h, w) for f in frames]
     return list(depth_raw(frames))
+
+
+# =====================================================================
+# 切り抜き：MatAnyone 2
+#   最初のコマで「人」を見つけて（人を見つけるAI＝Mask R-CNN）、その人を最後のコマまで追いかけて切り抜く
+# =====================================================================
+def _ma2_model():
+    global _ma2
+    if _ma2 is None:
+        try:
+            import matanyone2  # noqa: F401
+        except ImportError:
+            # Colabにもともと入っている部品を壊さないよう、足りないものだけ入れる
+            subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--no-deps',
+                            'git+https://github.com/pq-yang/MatAnyone2.git'], check=True)
+            subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'hydra-core>=1.3.2', 'omegaconf', 'einops'], check=True)
+            import importlib
+            importlib.invalidate_caches()
+        from matanyone2 import MatAnyone2
+        _ma2 = MatAnyone2.from_pretrained('PeiqingYang/MatAnyone2').to('cuda').eval()
+    return _ma2
+
+
+def _person_mask(frame):
+    """最初のコマで人がいるところ（白＝人）。人が写っていなければ None"""
+    import torch
+    global _seg
+    if _seg is None:
+        from torchvision.models.detection import maskrcnn_resnet50_fpn_v2, MaskRCNN_ResNet50_FPN_V2_Weights
+        _seg = maskrcnn_resnet50_fpn_v2(weights=MaskRCNN_ResNet50_FPN_V2_Weights.DEFAULT).to('cuda').eval()
+    with torch.inference_mode():
+        x = torch.from_numpy(np.ascontiguousarray(frame)).to('cuda').permute(2, 0, 1).float() / 255
+        out = _seg([x])[0]
+    keep = (out['labels'] == 1) & (out['scores'] > 0.6)          # 1＝人
+    if not bool(keep.any()):
+        return None
+    return ((out['masks'][keep, 0] > 0.5).any(0).cpu().numpy() * 255).astype(np.uint8)
+
+
+class Matter:
+    """1コマずつ人物を切り抜く（透明度 0〜255 を返す）。動画ごとに1つ作る"""
+    def __init__(self, h, w):
+        self.h, self.w = h, w
+        self.core = None
+        self.n = 0
+        if MATTE_AI == 'rvm':
+            self.m = lt._model()
+            self.ds = min(1.0, 512 / max(h, w))
+            self.rec = [None] * 4
+
+    def _ma2_img(self, f):
+        import torch, cv2
+        k = min(1.0, MA2_SHORT / min(self.h, self.w))
+        self.nh, self.nw = int(round(self.h * k)), int(round(self.w * k))
+        if k < 1:
+            f = cv2.resize(f, (self.nw, self.nh), interpolation=cv2.INTER_AREA)
+        return torch.from_numpy(np.ascontiguousarray(f)).to('cuda').permute(2, 0, 1).float() / 255
+
+    def _start(self, f, img):
+        import torch, cv2
+        from matanyone2 import InferenceCore
+        net = _ma2_model()
+        self.core = InferenceCore(net, cfg=net.cfg, device='cuda')
+        mask = _person_mask(f)
+        if mask is None:                   # 人が見つからないときは、これまでの切り抜きAIで最初のコマだけ作る
+            old = Matter.__new__(Matter)
+            old.h, old.w, old.m, old.ds, old.rec = self.h, self.w, lt._model(), min(1.0, 512 / max(self.h, self.w)), [None] * 4
+            mask = (old._rvm(f) > 127).astype(np.uint8) * 255
+        # ふちを少し広げてから縮めて、小さな穴や欠けを埋める（MatAnyone 2 の使い方に合わせる）
+        ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (10, 10))
+        mask = cv2.erode(cv2.dilate((mask > 0).astype(np.float32), ker), ker) * 255
+        mask = cv2.resize(mask, (self.nw, self.nh), interpolation=cv2.INTER_NEAREST)
+        m = torch.from_numpy(mask).float().to('cuda')
+        self.core.step(img, m, objects=[1])
+        self.core.step(img, first_frame_pred=True)
+        for _ in range(9):                 # 最初のコマを何度か見せて、切り抜きを落ち着かせる
+            self.core.step(img, first_frame_pred=True)
+
+    def _rvm(self, f):
+        import torch
+        with torch.no_grad():
+            x = torch.from_numpy(np.ascontiguousarray(f)).cuda().permute(2, 0, 1)[None].float() / 255
+            res = self.m(x, *self.rec, self.ds)
+            self.rec = list(res[2:])
+            return (res[1][0, 0].clamp(0, 1) * 255).byte().cpu().numpy()
+
+    def __call__(self, f):
+        if MATTE_AI == 'rvm':
+            return self._rvm(f)
+        import torch
+        import torch.nn.functional as F
+        with torch.inference_mode(), torch.amp.autocast(device_type='cuda'):
+            img = self._ma2_img(f)
+            if self.core is None:
+                self._start(f, img)
+            prob = self.core.step(img, first_frame_pred=(self.n == 0))
+            a = self.core.output_prob_to_mask(prob).float()
+            if a.shape[-2:] != (self.h, self.w):
+                a = F.interpolate(a[None, None], size=(self.h, self.w), mode='bilinear', align_corners=False)[0, 0]
+            self.n += 1
+            return (a.clamp(0, 1) * 255).byte().cpu().numpy()
+
+
+def matte_all(frames, log=print):
+    """メモリにある全部のコマを切り抜く（ループ用）"""
+    if MATTE_AI == 'rvm':
+        return lt.matte(frames)
+    n, h, w = frames.shape[:3]
+    m = Matter(h, w)
+    out = np.empty((n, h, w), np.uint8)
+    t0 = time.time()
+    for i in range(n):
+        out[i] = m(frames[i])
+        if i % 96 == 95:
+            el = time.time() - t0
+            log(f'  切り抜き {i + 1} / {n} コマ（あと {el / (i + 1) * (n - i - 1) / 60:.0f} 分ほど）')
+    return out
+
+
+def load_matte():
+    print('切り抜きのAI：' + ('MatAnyone 2' if MATTE_AI == 'ma2' else 'Robust Video Matting'))
+    lt._model()
+    if MATTE_AI == 'ma2':
+        _ma2_model()
 
 
 def load_depth():
@@ -230,7 +361,7 @@ def _size(path, t):
 
 def _tag():
     """できた動画の名前の最後に付ける印（どちらのAIで作ったか見分けるため）"""
-    return '_pro2' if DEPTH_AI == 'pro2' else ''
+    return ('_pro2' if DEPTH_AI == 'pro2' else '') + ('_ma2' if MATTE_AI == 'ma2' else '')
 
 
 def _ema(prev, x, k=0.35):
@@ -303,7 +434,7 @@ def make_full_3d(path, t, log, box, half=None):
     stem = os.path.splitext(os.path.basename(path))[0].split('@')[0]
     out = os.path.join(lt.OUT_DIR, f'{stem}_{lt.fmt(s).replace(":", "-")}_3d{_tag()}.mp4')
     log('切り抜きAIと奥行きAIを準備しています…')
-    m = lt._model()
+    load_matte()
     load_depth()
     log(f'{lt.fmt(s)} から {L:.0f} 秒を、{w}×{h}・{fps:.0f}コマで、全部のコマを立体にします（{int(L * fps)} コマ。10分以上かかることがあります）')
 
@@ -316,8 +447,7 @@ def make_full_3d(path, t, log, box, half=None):
                             '-map', '0:v', '-map', '1:a?'] + _encoder_args(log) +
                            ['-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-shortest', out],
                            stdin=subprocess.PIPE)
-    ds = min(1.0, 512 / max(h, w))
-    rec = [None] * 4
+    matter = Matter(h, w)
     sh = Shaper(h)
     pD = pB = None
     fb = w * h * 3
@@ -326,18 +456,12 @@ def make_full_3d(path, t, log, box, half=None):
 
     def frames():
         """動画を1コマずつ読んで切り抜き、奥行きのAIに渡す（奥行きのAIが前後のコマをまとめて見るので、少し先まで読む）"""
-        nonlocal rec
         while True:
             buf = dec.stdout.read(fb)
             if len(buf) < fb:
                 return
             f = np.frombuffer(buf, np.uint8).reshape(h, w, 3)
-            with torch.no_grad():
-                x = torch.from_numpy(np.ascontiguousarray(f)).cuda().permute(2, 0, 1)[None].float() / 255
-                res = m(x, *rec, ds)
-                rec = list(res[2:])
-                al = (res[1][0, 0].clamp(0, 1) * 255).byte().cpu().numpy()
-            q.append((f, al))
+            q.append((f, matter(f)))
             yield f
 
     t0 = time.time()
@@ -379,7 +503,7 @@ def make_loop_3d(path, t, log, box):
     w, h = _size(path, s)
     frames = lt.read_frames(path, s, L, w, lt.FPS)
     log(f'人物を切り抜いています…（{len(frames)} コマ）')
-    a = lt.matte(frames)
+    a = matte_all(frames, log)
     rgb, a = lt.loop_blend(frames, a)
     del frames
     stem = os.path.splitext(os.path.basename(path))[0].split('@')[0]
@@ -397,7 +521,7 @@ def to_3d(path, loop=True, log=print):
     w, _ = _size(path, 0)
     frames = lt.read_frames(path, 0, dur, w, fps)
     log(f'{os.path.basename(path)}：{frames.shape[2]}×{frames.shape[1]}・{len(frames)} コマ。人物を切り抜いています…')
-    a = lt.matte(frames)
+    a = matte_all(frames, log)
     if loop:
         frames, a = lt.loop_blend(frames, a)
     stem = os.path.splitext(os.path.basename(path))[0]
@@ -412,12 +536,15 @@ def to_3d(path, loop=True, log=print):
     return out
 
 
-def start(upload=True, depth=None, size=None):
+def start(upload=True, depth=None, size=None, matte=None):
     """loop_tool の画面で、VR180以外は全部のコマで立体になる動画を作るようにして開く
-    depth：'pro2'（Depth Pro 2）か 'v2'（Depth Anything V2）。size：Depth Pro 2 の大きさ 's'・'b'・'l'・'h'"""
-    global DEPTH_AI, PRO2_SIZE, _pro2
+    depth：'pro2'（Depth Pro 2）か 'v2'（Depth Anything V2）。size：Depth Pro 2 の大きさ 's'・'b'・'l'・'h'
+    matte：'ma2'（MatAnyone 2）か 'rvm'（Robust Video Matting）"""
+    global DEPTH_AI, PRO2_SIZE, _pro2, MATTE_AI
     if depth:
         DEPTH_AI = depth
+    if matte:
+        MATTE_AI = matte
     if size and size != PRO2_SIZE:
         PRO2_SIZE, _pro2 = size, None
     orig_make, orig_full = lt.make, lt.make_full
@@ -430,6 +557,6 @@ def start(upload=True, depth=None, size=None):
 
     lt.make, lt.make_full = make, make_full
     print('切り抜きAIと奥行きAIを準備しています…（初回は数分）')
-    lt._model()
+    load_matte()
     load_depth()
     lt.start(upload=upload)
