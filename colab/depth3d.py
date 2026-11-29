@@ -9,7 +9,7 @@
 #   奥行きのAIは2種類から選べる（start(depth='pro2') のように指定）
 #     'pro2'：Depth Pro 2（Apple・2026年11月）。輪郭がくっきり、コマごとの揺れが少ない。学習済みデータは研究目的の利用条件
 #     'v2'  ：Depth Anything V2（2024年）。これまでのもの
-import os, sys, subprocess, collections
+import os, sys, subprocess, collections, time, warnings
 import numpy as np
 from PIL import Image
 import loop_tool as lt
@@ -18,8 +18,19 @@ MAX_LONG = 1920          # 長い辺の上限（Questで滑らかに再生でき
 FPS_MAX = 30             # コマ数の上限
 DEPTH_AI = 'pro2'        # 'pro2'（Depth Pro 2）か 'v2'（Depth Anything V2）
 PRO2_SIZE = 'l'          # Depth Pro 2 の大きさ：'s'（小）・'b'・'l'（大・おすすめ）・'h'（最大・遅くメモリも多い）
+PRO2_LONG = 1024         # Depth Pro 2 に渡すコマの長い辺。アプリに入る奥行きは画面の1/3〜1/4の細かさなので、これで十分
 _depth = None
 _pro2 = None
+_pro2_win = (16, 4)      # まとめて見るコマ数と、となりの組と重ねるコマ数（GPUのメモリで決める）
+
+# 読み取り専用のコマをAIに渡すときに出る注意書き（結果には影響しない）を出さない
+warnings.filterwarnings('ignore', message='The given NumPy array is not writable')
+
+
+def _gpu_info():
+    import torch
+    p = torch.cuda.get_device_properties(0)
+    return p.name, p.total_memory / 2**30
 
 
 def _pro2_model():
@@ -35,23 +46,42 @@ def _pro2_model():
             subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'av>=14.1', 'pillow-heif', 'timm>=1.0.27,<1.1'], check=True)
             import importlib
             importlib.invalidate_caches()
+        import torch
         from depth_pro_2 import create_model_and_transforms
-        model, tf = create_model_and_transforms(f'depthpro2-{PRO2_SIZE}')
+        global _pro2_win
+        # T4 など古いGPUは bfloat16 という計算方法に対応していないので、float16 で計算する
+        #（対応していないと、遅い計算に切り替わってメモリを大量に使い、止まってしまう）
+        bf16 = torch.cuda.get_device_capability(0)[0] >= 8      # A100・L4 は対応、T4 は非対応
+        prec = torch.bfloat16 if bf16 else torch.float16
+        name, mem = _gpu_info()
+        # メモリが少ないGPUでは、まとめて見るコマ数を減らす
+        _pro2_win = (16, 4) if mem >= 35 else (12, 3) if mem >= 20 else (8, 2)
+        model, tf = create_model_and_transforms(f'depthpro2-{PRO2_SIZE}', precision=prec)
         try:
             model.eval()
         except Exception:
             pass
+        print(f'GPU：{name}（{mem:.0f}GB）・計算：{"bfloat16" if bf16 else "float16"}・まとめて見るコマ：{_pro2_win[0]}')
         _pro2 = (model, tf)
     return _pro2
 
 
+def _pro2_input(f):
+    """Depth Pro 2 に渡すコマ（長い辺を PRO2_LONG までに縮める）"""
+    import cv2
+    h, w = f.shape[:2]
+    k = PRO2_LONG / max(h, w)
+    if k < 1:
+        f = cv2.resize(f, (int(round(w * k)), int(round(h * k))), interpolation=cv2.INTER_AREA)
+    return np.ascontiguousarray(f)
+
+
 def _inv(d, h, w):
-    """Depth Pro 2 の距離（メートル）を、白いほど手前の値にして、コマの大きさにそろえる"""
+    """Depth Pro 2 の奥行き（距離の逆数＝白いほど手前）を、コマの大きさにそろえる"""
     import cv2
     if hasattr(d, 'detach'):
         d = d.detach().float().cpu().numpy()
-    d = np.asarray(d, np.float32).squeeze()
-    inv = 1.0 / np.maximum(d, 1e-3)
+    inv = np.nan_to_num(np.asarray(d, np.float32).squeeze(), nan=0.0, posinf=0.0, neginf=0.0)
     if inv.shape != (h, w):
         inv = cv2.resize(inv, (w, h), interpolation=cv2.INTER_LINEAR)
     return inv
@@ -62,9 +92,13 @@ def depth_iter(frames, h, w):
     if DEPTH_AI == 'pro2':
         import torch
         model, tf = _pro2_model()
-        with torch.no_grad():
-            for p in model.infer_video(tf(np.ascontiguousarray(f)) for f in frames):
-                yield _inv(p['depth'], h, w)
+        win, ov = _pro2_win
+        try:
+            with torch.no_grad():
+                for p in model.infer_video((tf(_pro2_input(f)) for f in frames), window=win, overlap=ov):
+                    yield _inv(p['inverse_depth'], h, w)
+        except torch.cuda.OutOfMemoryError:
+            raise RuntimeError('GPUのメモリが足りませんでした。セルの「大きさ」を1つ下げる（L→B）か、L4・A100で試してください')
     else:
         buf = []
         for f in frames:
@@ -83,7 +117,7 @@ def depth_single(frames):
         model, tf = _pro2_model()
         h, w = frames.shape[1:3]
         with torch.no_grad():
-            return [_inv(model.infer(tf(np.ascontiguousarray(f)))['depth'], h, w) for f in frames]
+            return [_inv(model.infer(tf(_pro2_input(f)))['inverse_depth'], h, w) for f in frames]
     return list(depth_raw(frames))
 
 
@@ -221,12 +255,14 @@ def encode_3d(frames, alpha, out, fps, log=print, loop=True):
     log(f'全部のコマ（{n} コマ）の奥行きを作っています…')
     D = np.empty((n, qh, dw), np.float32)
     Bs = np.empty((n, bq, dw), np.float32)
+    t0 = time.time()
     for i, r in enumerate(depth_iter((frames[k] for k in range(n)), h, w)):
         d, bb = sh(r, alpha[i])
         D[i] = cv2.resize(d, (dw, qh), interpolation=cv2.INTER_AREA)
         Bs[i] = cv2.resize(bb, (dw, bq), interpolation=cv2.INTER_AREA)
-        if i % 240 == 239:
-            log(f'  {i + 1} / {n} コマ')
+        if i % 48 == 47 or i == n - 1:
+            el = time.time() - t0
+            log(f'  {i + 1} / {n} コマ（あと {el / (i + 1) * (n - i - 1) / 60:.0f} 分ほど）')
     # コマ同士の揺れを抑える（前から・後ろからの平均なので動きは遅れない）
     def smooth(x):
         def run(seq):
@@ -304,6 +340,7 @@ def make_full_3d(path, t, log, box, half=None):
             q.append((f, al))
             yield f
 
+    t0 = time.time()
     try:
         for raw in depth_iter(frames(), h, w):
             f, al = q.popleft()
@@ -315,7 +352,8 @@ def make_full_3d(path, t, log, box, half=None):
             enc.stdin.write(np.ascontiguousarray(pack(f, al, pD, pB)).tobytes())
             n += 1
             if n % int(fps * 10) == 0:
-                log(f'  {n / fps:.0f} / {L:.0f} 秒 まで立体にしました')
+                el = time.time() - t0
+                log(f'  {n / fps:.0f} / {L:.0f} 秒 まで立体にしました（あと {el / n * (L * fps - n) / 60:.0f} 分ほど）')
     finally:
         try:
             enc.stdin.close()
