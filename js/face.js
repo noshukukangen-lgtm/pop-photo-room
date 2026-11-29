@@ -36,13 +36,24 @@ function getDetector(){
 let queue = Promise.resolve();
 let rearrangeTimer = 0;
 
-async function fitByFace(m){
+async function fitByFace(m, snap){
   const det = await getDetector();
   if (!det || !photos.includes(m)) return;
-  const img = m.material.uniforms.map.value.image;   // 写真のcanvas
+  // 写真の控え（元の大きな画像は保存のあとすぐ手放されるので、作った直後に小さく写しておいたもの）
+  const img = snap || m.material.uniforms.map.value.image;
   let res;
   try { res = det.detect(img); } catch (e) { A.note('顔の検出に失敗：' + (e.message || e)); return; }
   const faces = (res && res.detections) || [];
+  // 顔の範囲（顔の形をAIに合わせる用）。Colabで見つけたもの（横顔も分かる）があれば、そちらを使う
+  const u = m.userData;
+  if (!u.headsColab && !u.isVideo && faces.length){
+    u.heads = faces.map(f => {
+      const b = f.boundingBox;
+      return { cx: (b.originX + b.width / 2) / img.width, cy: (b.originY + b.height * 0.55) / img.height,
+               rx: b.width * 0.62 / img.width, ry: b.height * 0.72 / img.height };
+    });
+    A.applyGeometry(m);
+  }
   if (!faces.length){ A.note('顔が見つからない写真がありました（今まで通りの大きさ）'); return; }
 
   // 一番大きい顔
@@ -76,8 +87,18 @@ async function fitByFace(m){
 
 const origBuild = A.buildPhotoMesh;
 A.buildPhotoMesh = d => {
+  // 保存してあった写真は、作ってすぐ元の画像が手放されるので、先に小さく写しておく
+  let snap = null;
+  if (!d.videoFile && d.src && d.src.width > 0){
+    try {
+      const k = Math.min(1, 1024 / Math.max(d.src.width, d.src.height));
+      snap = document.createElement('canvas');
+      snap.width = Math.max(1, Math.round(d.src.width * k)); snap.height = Math.max(1, Math.round(d.src.height * k));
+      snap.getContext('2d').drawImage(d.src, 0, 0, snap.width, snap.height);
+    } catch (e) { snap = null; }
+  }
   origBuild(d);
   const m = photos[photos.length - 1];
   if (!m) return;
-  queue = queue.then(() => fitByFace(m)).catch(() => {});
+  queue = queue.then(() => fitByFace(m, snap)).catch(() => {}).then(() => { if (snap){ snap.width = snap.height = 1; } });
 };
