@@ -5,14 +5,92 @@
 #
 #   本物の動画から作る：depth3d.start()（loop_tool の画面が出る。「長いまま」なら音声つきで全部、外せばループ）
 #   できている動画を作り直す：depth3d.to_3d('/content/…/〜.mp4')
-import os, subprocess
+#
+#   奥行きのAIは2種類から選べる（start(depth='pro2') のように指定）
+#     'pro2'：Depth Pro 2（Apple・2026年11月）。輪郭がくっきり、コマごとの揺れが少ない。学習済みデータは研究目的の利用条件
+#     'v2'  ：Depth Anything V2（2024年）。これまでのもの
+import os, sys, subprocess, collections
 import numpy as np
 from PIL import Image
 import loop_tool as lt
 
 MAX_LONG = 1920          # 長い辺の上限（Questで滑らかに再生できる大きさ）
 FPS_MAX = 30             # コマ数の上限
+DEPTH_AI = 'pro2'        # 'pro2'（Depth Pro 2）か 'v2'（Depth Anything V2）
+PRO2_SIZE = 'l'          # Depth Pro 2 の大きさ：'s'（小）・'b'・'l'（大・おすすめ）・'h'（最大・遅くメモリも多い）
 _depth = None
+_pro2 = None
+
+
+def _pro2_model():
+    """Depth Pro 2 を入れて読み込む（初回は入れるのと学習済みデータの読み込みで数分）"""
+    global _pro2
+    if _pro2 is None:
+        try:
+            import depth_pro_2  # noqa: F401
+        except ImportError:
+            # Colabにもともと入っている部品（transformers など）を壊さないよう、足りないものだけ入れる
+            subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--no-deps',
+                            'git+https://github.com/apple-aiml-research/ml-depth-pro-2.git'], check=True)
+            subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'av>=14.1', 'pillow-heif', 'timm>=1.0.27,<1.1'], check=True)
+            import importlib
+            importlib.invalidate_caches()
+        from depth_pro_2 import create_model_and_transforms
+        model, tf = create_model_and_transforms(f'depthpro2-{PRO2_SIZE}')
+        try:
+            model.eval()
+        except Exception:
+            pass
+        _pro2 = (model, tf)
+    return _pro2
+
+
+def _inv(d, h, w):
+    """Depth Pro 2 の距離（メートル）を、白いほど手前の値にして、コマの大きさにそろえる"""
+    import cv2
+    if hasattr(d, 'detach'):
+        d = d.detach().float().cpu().numpy()
+    d = np.asarray(d, np.float32).squeeze()
+    inv = 1.0 / np.maximum(d, 1e-3)
+    if inv.shape != (h, w):
+        inv = cv2.resize(inv, (w, h), interpolation=cv2.INTER_LINEAR)
+    return inv
+
+
+def depth_iter(frames, h, w):
+    """コマを順に受け取り、奥行き（白いほど手前）を順に返す。Depth Pro 2 は前後のコマも見て揺れを抑える"""
+    if DEPTH_AI == 'pro2':
+        import torch
+        model, tf = _pro2_model()
+        with torch.no_grad():
+            for p in model.infer_video(tf(np.ascontiguousarray(f)) for f in frames):
+                yield _inv(p['depth'], h, w)
+    else:
+        buf = []
+        for f in frames:
+            buf.append(f)
+            if len(buf) == 8:
+                yield from depth_raw(np.stack(buf))
+                buf = []
+        if buf:
+            yield from depth_raw(np.stack(buf))
+
+
+def depth_single(frames):
+    """何枚かのコマを、1枚ずつ別々に奥行きにする（最初のそろえ方を決めるのに使う）"""
+    if DEPTH_AI == 'pro2':
+        import torch
+        model, tf = _pro2_model()
+        h, w = frames.shape[1:3]
+        with torch.no_grad():
+            return [_inv(model.infer(tf(np.ascontiguousarray(f)))['depth'], h, w) for f in frames]
+    return list(depth_raw(frames))
+
+
+def load_depth():
+    log_name = f'Depth Pro 2（{PRO2_SIZE.upper()}）' if DEPTH_AI == 'pro2' else 'Depth Anything V2'
+    print(f'奥行きのAI：{log_name}')
+    return _pro2_model() if DEPTH_AI == 'pro2' else _depth_model()
 
 
 def _depth_model():
@@ -116,6 +194,11 @@ def _size(path, t):
     return w, h
 
 
+def _tag():
+    """できた動画の名前の最後に付ける印（どちらのAIで作ったか見分けるため）"""
+    return '_pro2' if DEPTH_AI == 'pro2' else ''
+
+
 def _ema(prev, x, k=0.35):
     return x if prev is None else prev * k + x * (1 - k)
 
@@ -131,21 +214,19 @@ def encode_3d(frames, alpha, out, fps, log=print, loop=True):
     sh = Shaper(h)
     if loop:                                    # 最初のそろえ方を、全体の平均から始める（数コマだけ先に見る）
         idx = list(range(0, n, max(1, n // 8)))
-        smp = depth_raw(np.ascontiguousarray(frames[idx]))
+        smp = depth_single(np.ascontiguousarray(frames[idx]))
         sh.lo = float(np.mean([np.percentile(r, 2) for r in smp]))
         sh.hi = float(np.mean([np.percentile(r, 98) for r in smp]))
         del smp
     log(f'全部のコマ（{n} コマ）の奥行きを作っています…')
     D = np.empty((n, qh, dw), np.float32)
     Bs = np.empty((n, bq, dw), np.float32)
-    for i in range(0, n, 8):
-        raw = depth_raw(np.ascontiguousarray(frames[i:i + 8]))
-        for j, r in enumerate(raw):
-            d, bb = sh(r, alpha[i + j])
-            D[i + j] = cv2.resize(d, (dw, qh), interpolation=cv2.INTER_AREA)
-            Bs[i + j] = cv2.resize(bb, (dw, bq), interpolation=cv2.INTER_AREA)
-        if (i // 8) % 30 == 29:
-            log(f'  {i + 8} / {n} コマ')
+    for i, r in enumerate(depth_iter((frames[k] for k in range(n)), h, w)):
+        d, bb = sh(r, alpha[i])
+        D[i] = cv2.resize(d, (dw, qh), interpolation=cv2.INTER_AREA)
+        Bs[i] = cv2.resize(bb, (dw, bq), interpolation=cv2.INTER_AREA)
+        if i % 240 == 239:
+            log(f'  {i + 1} / {n} コマ')
     # コマ同士の揺れを抑える（前から・後ろからの平均なので動きは遅れない）
     def smooth(x):
         def run(seq):
@@ -157,7 +238,8 @@ def encode_3d(frames, alpha, out, fps, log=print, loop=True):
                     y[i] = acc
             return y
         return (run(x) + run(x[::-1])[::-1]) / 2 if n >= 3 else x
-    D, Bs = smooth(D), smooth(Bs)
+    # Depth Pro 2 はもともと揺れが少ないので、奥行きはならさずにそのまま使う（くっきりさを残す）
+    D, Bs = (smooth(D) if DEPTH_AI == 'v2' else D), smooth(Bs)
     log('動画にしています…')
     enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24',
                             '-s', f'{w}x{h + h // 2}', '-framerate', f'{fps}', '-i', 'pipe:0']
@@ -183,10 +265,10 @@ def make_full_3d(path, t, log, box, half=None):
     fps = min(float(FPS_MAX), fps0) if fps0 > 0 else 30.0
     w, h = _size(path, s)
     stem = os.path.splitext(os.path.basename(path))[0].split('@')[0]
-    out = os.path.join(lt.OUT_DIR, f'{stem}_{lt.fmt(s).replace(":", "-")}_3d.mp4')
+    out = os.path.join(lt.OUT_DIR, f'{stem}_{lt.fmt(s).replace(":", "-")}_3d{_tag()}.mp4')
     log('切り抜きAIと奥行きAIを準備しています…')
     m = lt._model()
-    _depth_model()
+    load_depth()
     log(f'{lt.fmt(s)} から {L:.0f} 秒を、{w}×{h}・{fps:.0f}コマで、全部のコマを立体にします（{int(L * fps)} コマ。10分以上かかることがあります）')
 
     dec = subprocess.Popen(['ffmpeg', '-v', 'error', '-ss', f'{s:.3f}', '-t', f'{L:.3f}', '-i', path,
@@ -204,39 +286,44 @@ def make_full_3d(path, t, log, box, half=None):
     pD = pB = None
     fb = w * h * 3
     n = 0
-    done = False
-    try:
-        while not done:
-            chunk = []
-            while len(chunk) < 8:
-                buf = dec.stdout.read(fb)
-                if len(buf) < fb:
-                    done = True
-                    break
-                chunk.append(np.frombuffer(buf, np.uint8).reshape(h, w, 3))
-            if not chunk:
-                break
-            fr = np.stack(chunk)
-            al = []
+    q = collections.deque()          # 奥行きができるのを待っているコマ（と切り抜き）
+
+    def frames():
+        """動画を1コマずつ読んで切り抜き、奥行きのAIに渡す（奥行きのAIが前後のコマをまとめて見るので、少し先まで読む）"""
+        nonlocal rec
+        while True:
+            buf = dec.stdout.read(fb)
+            if len(buf) < fb:
+                return
+            f = np.frombuffer(buf, np.uint8).reshape(h, w, 3)
             with torch.no_grad():
-                for f in fr:
-                    x = torch.from_numpy(np.ascontiguousarray(f)).cuda().permute(2, 0, 1)[None].float() / 255
-                    res = m(x, *rec, ds)
-                    rec = list(res[2:])
-                    al.append((res[1][0, 0].clamp(0, 1) * 255).byte().cpu().numpy())
-            raw = depth_raw(fr)
-            for i in range(len(fr)):
-                D, B = sh(raw[i], al[i])
-                pD, pB = _ema(pD, D), _ema(pB, B)
-                if n == 0:
-                    Image.fromarray(np.dstack([fr[i], al[i]]), 'RGBA').save(out.replace('.mp4', '_first.png'))
-                enc.stdin.write(np.ascontiguousarray(pack(fr[i], al[i], pD, pB)).tobytes())
-                n += 1
-                if n % int(fps * 10) == 0:
-                    log(f'  {n / fps:.0f} / {L:.0f} 秒 まで立体にしました')
+                x = torch.from_numpy(np.ascontiguousarray(f)).cuda().permute(2, 0, 1)[None].float() / 255
+                res = m(x, *rec, ds)
+                rec = list(res[2:])
+                al = (res[1][0, 0].clamp(0, 1) * 255).byte().cpu().numpy()
+            q.append((f, al))
+            yield f
+
+    try:
+        for raw in depth_iter(frames(), h, w):
+            f, al = q.popleft()
+            D, B = sh(raw, al)
+            # Depth Pro 2 はもともと揺れが少ないので、奥行きはならさない（くっきりさを残す）
+            pD, pB = (_ema(pD, D) if DEPTH_AI == 'v2' else D), _ema(pB, B)
+            if n == 0:
+                Image.fromarray(np.dstack([f, al]), 'RGBA').save(out.replace('.mp4', '_first.png'))
+            enc.stdin.write(np.ascontiguousarray(pack(f, al, pD, pB)).tobytes())
+            n += 1
+            if n % int(fps * 10) == 0:
+                log(f'  {n / fps:.0f} / {L:.0f} 秒 まで立体にしました')
     finally:
-        enc.stdin.close()
+        try:
+            enc.stdin.close()
+        except Exception:
+            pass
         enc.wait()
+        if dec.poll() is None:      # 途中で失敗したとき、読み込み側が止まったまま待ち続けないようにする
+            dec.kill()
         dec.wait()
     if enc.returncode != 0:
         raise RuntimeError('動画を書き出せませんでした（上に英語のエラーが出ていたら教えてください）')
@@ -258,7 +345,7 @@ def make_loop_3d(path, t, log, box):
     rgb, a = lt.loop_blend(frames, a)
     del frames
     stem = os.path.splitext(os.path.basename(path))[0].split('@')[0]
-    out = os.path.join(lt.OUT_DIR, f'{stem}_{lt.fmt(s).replace(":", "-")}_loop_3d.mp4')
+    out = os.path.join(lt.OUT_DIR, f'{stem}_{lt.fmt(s).replace(":", "-")}_loop_3d{_tag()}.mp4')
     encode_3d(rgb, a, out, lt.FPS, log, loop=True)
     log(f'完了しました：{out}')
     lt._download(out, log, box)
@@ -287,8 +374,14 @@ def to_3d(path, loop=True, log=print):
     return out
 
 
-def start(upload=True):
-    """loop_tool の画面で、VR180以外は全部のコマで立体になる動画を作るようにして開く"""
+def start(upload=True, depth=None, size=None):
+    """loop_tool の画面で、VR180以外は全部のコマで立体になる動画を作るようにして開く
+    depth：'pro2'（Depth Pro 2）か 'v2'（Depth Anything V2）。size：Depth Pro 2 の大きさ 's'・'b'・'l'・'h'"""
+    global DEPTH_AI, PRO2_SIZE, _pro2
+    if depth:
+        DEPTH_AI = depth
+    if size and size != PRO2_SIZE:
+        PRO2_SIZE, _pro2 = size, None
     orig_make, orig_full = lt.make, lt.make_full
 
     def make(path, t, log, box, vr=False):
@@ -298,7 +391,7 @@ def start(upload=True):
         return orig_full(path, t, log, box, vr) if vr else make_full_3d(path, t, log, box)
 
     lt.make, lt.make_full = make, make_full
-    print('切り抜きAIと奥行きAIを準備しています…（初回は1〜2分）')
+    print('切り抜きAIと奥行きAIを準備しています…（初回は数分）')
     lt._model()
-    _depth_model()
+    load_depth()
     lt.start(upload=upload)
