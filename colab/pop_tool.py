@@ -1,6 +1,6 @@
 # pop_tool.py — 写真から、アプリ用の「〜_pop.png」を作る（Colab用）
 #   左半分＝写真、右半分＝ 赤:奥行き上位8bit / 緑:奥行き下位8bit / 青:切り抜き
-#   切り抜き：BiRefNet_HR
+#   切り抜き：BiRefNet_HR（顔の範囲で欠けた所は埋める。顔の範囲はPNGに書いておき、アプリが顔の形に使う）
 #   奥行き：Depth Pro 2（Apple・2026年11月。くっきり・写真のカメラ情報も使う）か Depth-Anything-V2-Large（これまで）
 #     start(depth='pro2', size='l') のように選ぶ。Depth Pro 2 の学習済みデータは研究目的の利用条件
 #
@@ -21,6 +21,7 @@ DEPTH_SIZE = 1022    # 奥行きAIに入れる大きさ（14の倍数）
 SKIP_DONE = True     # もうできている写真は飛ばす
 DEPTH_AI = 'pro2'    # 'pro2'（Depth Pro 2）か 'v2'（Depth-Anything-V2-Large）
 PRO2_SIZE = 'l'      # Depth Pro 2 の大きさ：'s'・'b'・'l'（おすすめ）・'h'（最大）
+FACE_FIX = True     # 顔の範囲は切り抜きで消さない（横顔の鼻や、肌と背景が似ている所が欠けないように）
 IMG_EXT = ('.jpg', '.jpeg', '.png', '.heic', '.heif', '.webp')
 
 try:
@@ -29,7 +30,7 @@ try:
 except Exception:
     pass
 
-_cut = _depth = _pro2 = None
+_cut = _depth = _pro2 = _H = None
 _pro2_long = 1536    # Depth Pro 2 に渡す写真の長い辺（GPUのメモリで決める）
 
 
@@ -62,6 +63,27 @@ def _pro2_model():
         _pro2 = create_model_and_transforms(f'depthpro2-{PRO2_SIZE}',
                                             precision=torch.bfloat16 if bf16 else torch.float16)
     return _pro2
+
+
+def _heads():
+    """顔の範囲を見つける部品（heads.py）を、いつも最新にして読み込む"""
+    global _H
+    if _H is None:
+        import importlib, time, urllib.request
+        p = '/content/heads.py'
+        try:
+            urllib.request.urlretrieve('https://raw.githubusercontent.com/noshukukangen-lgtm/pop-photo-room/main/colab/heads.py'
+                                       f'?t={int(time.time())}', p)
+        except Exception:
+            if not os.path.exists(p):
+                raise
+        if '/content' not in sys.path:
+            sys.path.insert(0, '/content')
+        import heads
+        _H = importlib.reload(heads)
+        print('顔を見つけるAI（Keypoint R-CNN）を準備中…')
+        _H._model()
+    return _H
 
 
 def _models():
@@ -151,6 +173,11 @@ def make_pop(src_path, out_path):
     img.thumbnail((LONG_SIDE, LONG_SIDE), Image.LANCZOS)
     w, h = img.size
     mask = _mask(img)
+    H = _heads()
+    heads = H.find(np.asarray(img))
+    if heads and FACE_FIX:
+        mask = H.fill(mask, heads)
+    print(f'  顔：{len(heads)} 人' + ('（顔の範囲の欠けを埋めました）' if heads and FACE_FIX else ''))
     meters = None
     if DEPTH_AI == 'pro2':
         d, meters = _depthmap_pro2(img, _f35(src_path))
@@ -164,14 +191,20 @@ def make_pop(src_path, out_path):
     info = PngImagePlugin.PngInfo()
     info.add_text('Software', 'pop-photo-room')
     info.add_text('pop-depth-ai', 'depth-pro-2' if DEPTH_AI == 'pro2' else 'depth-anything-v2')
+    # 顔の範囲（写真の幅・高さに対する割合）。アプリは、ここだけふくらみを弱めて奥行きAIの形を出す
+    info.add_text('pop-heads', json.dumps([{'cx': round(cx / w, 5), 'cy': round(cy / h, 5), 'rx': round(rx / w, 5),
+                                            'ry': round(ry / h, 5)} for cx, cy, rx, ry in heads]))
     if meters:                                         # 本当の距離の目安（あとでアプリが実物どおりの厚みにするのに使う）
         info.add_text('pop-depth-meters', json.dumps(meters))
     out.save(out_path, pnginfo=info, compress_level=6)
 
 
-def start(upload=False, depth=None, size=None):
-    """depth：'pro2'（Depth Pro 2）か 'v2'（Depth-Anything-V2-Large）。size：Depth Pro 2 の大きさ 's'・'b'・'l'・'h'"""
-    global DEPTH_AI, PRO2_SIZE, _pro2
+def start(upload=False, depth=None, size=None, face=None):
+    """depth：'pro2'（Depth Pro 2）か 'v2'（Depth-Anything-V2-Large）。size：Depth Pro 2 の大きさ 's'・'b'・'l'・'h'
+    face：True なら顔の範囲は切り抜きで消さない"""
+    global DEPTH_AI, PRO2_SIZE, _pro2, FACE_FIX
+    if face is not None:
+        FACE_FIX = bool(face)
     if depth:
         DEPTH_AI = depth
     if size and size != PRO2_SIZE:
@@ -198,6 +231,7 @@ def start(upload=False, depth=None, size=None):
     if DEPTH_AI == 'pro2':          # 部品の版の都合で、Depth Pro 2 を先に準備する
         _pro2_model()
     _models()
+    _heads()
     names = sorted(f for f in os.listdir(in_dir) if f.lower().endswith(IMG_EXT))
     if not names:
         print('写真がありません')
