@@ -20,7 +20,7 @@ EXAMPLES = {
 
 # 服の着せ替え以外の指示は受け付けない（家族写真用の安全策）
 # 元が水着の写真でも、今の服には触れず「服を着せる」の書き方なら使える
-NG_WORDS = ['']
+NG_WORDS = ['nude','naked','bikini','swimsuit','lingerie','underwear','topless','sexy','裸','水着','下着','セクシー']
 
 _pipe = None
 _name = None
