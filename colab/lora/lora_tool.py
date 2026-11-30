@@ -19,8 +19,8 @@ BASES = {
 }
 
 # 実在の人を露出の多い姿にする指示は、作るときに受け付けない（子どものときは必ず。大人も本人の了解がないときは使わない）
-NG_ALWAYS = ['']
-NG_CHILD = ['']
+NG_ALWAYS = ['nude', 'naked', 'topless', 'lingerie', 'underwear', 'sexy', 'erotic', '裸', '下着', 'セクシー']
+NG_CHILD = ['bikini', 'swimsuit', 'swimwear', '水着']
 
 _state_file = f'{WORK}/state.json'
 
@@ -33,11 +33,35 @@ def _state(**kw):
     return s
 
 
+def _install_toolkit():
+    """ai-toolkit の部品を入れる。部品リストは古い版を指定していることがあり、今のColab（Python 3.13）に
+    入らないものがある（scipy==1.12.0 など）。版の指定をはずして入れ直し、それでも入らないものは名前を出して先に進む"""
+    reqs = []
+    for f in ('requirements_base.txt', 'requirements.txt'):
+        p = os.path.join(TOOLKIT, f)
+        if os.path.exists(p):
+            reqs += [l.strip() for l in open(p) if l.strip() and not l.strip().startswith(('#', '-r'))]
+    loose = {'scipy'}                                    # 版の指定をはずすもの（新しい版でも動く）
+    reqs = [re.split(r'[=<>~!]', r)[0] if re.split(r'[=<>~!]', r)[0].strip().lower() in loose else r for r in reqs]
+    lst = os.path.join(TOOLKIT, '_reqs_colab.txt')
+    open(lst, 'w').write('\n'.join(reqs) + '\n')
+    r = subprocess.run(['pip', '-q', 'install', '-r', lst], capture_output=True, text=True)
+    if r.returncode == 0:
+        return
+    print('まとめて入れられなかったので、1つずつ入れます…')
+    bad = []
+    for q in reqs:
+        if subprocess.run(['pip', '-q', 'install', q], capture_output=True, text=True).returncode != 0:
+            bad.append(q)
+    if bad:
+        print('入らなかった部品（学習に要らないものなら、このまま進めます）：' + '、'.join(bad))
+
+
 def setup():
     """学習の部品（ai-toolkit）と、写真選び・説明文用の部品を入れる（初回10分前後）"""
     if not os.path.exists(TOOLKIT):
         subprocess.run(['git', 'clone', '-q', '--depth', '1', 'https://github.com/ostris/ai-toolkit.git', TOOLKIT], check=True)
-    subprocess.run(f'cd {TOOLKIT} && pip -q install -r requirements.txt', shell=True, check=True)
+    _install_toolkit()
     subprocess.run('pip -q install -U imagehash opencv-python-headless pillow-heif "transformers>=4.49" accelerate qwen-vl-utils '
                    'git+https://github.com/huggingface/diffusers peft', shell=True, check=True)
     print('準備ができました')
@@ -198,7 +222,7 @@ def caption():
 
 # ---------- 3. 学習する ----------
 
-def train(base='qwen', steps=None, rank=16, adult=True, samples=None):
+def train(base='qwen', steps=None, rank=16, adult=False, samples=None):
     """LoRAを学習する。L4で1〜2時間ほど（写真の枚数と回数で変わる）
     steps：学習の回数。指定しなければ枚数から決める（少ない写真を何度も回すと覚えすぎになるので控えめ）
     rank：どれだけ細かく調整できるか。大きいほどファイルも大きくなる（16で数十MB）
