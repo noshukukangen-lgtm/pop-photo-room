@@ -62,8 +62,9 @@ def setup():
     if not os.path.exists(TOOLKIT):
         subprocess.run(['git', 'clone', '-q', '--depth', '1', 'https://github.com/ostris/ai-toolkit.git', TOOLKIT], check=True)
     _install_toolkit()
-    subprocess.run('pip -q install -U imagehash opencv-python-headless pillow-heif "transformers>=4.49" accelerate qwen-vl-utils '
-                   'git+https://github.com/huggingface/diffusers peft', shell=True, check=True)
+    # 写真選び・説明文用の小さな部品だけ足す。transformers・diffusers などは ai-toolkit が決めた版のまま使う
+    #（ここで新しい版に上げると、huggingface-hub などの版が合わなくなって学習で止まる）
+    subprocess.run('pip -q install imagehash opencv-python-headless pillow-heif qwen-vl-utils', shell=True, check=True)
     print('準備ができました')
 
 
