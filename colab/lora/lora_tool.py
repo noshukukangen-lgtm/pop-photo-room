@@ -14,13 +14,16 @@ TOOLKIT = '/content/ai-toolkit'
 
 BASES = {
     # 土台のAI。qwen＝アジア系の顔に強い（おすすめ）、flux＝写真の質感に強い（Hugging Faceで利用規約の同意が必要）
-    'qwen': dict(name='Qwen/Qwen-Image', arch='qwen_image'),
+    #   qwen は大きいので、L4（24GB）に収まるよう3ビットに縮めて、縮めた分の誤差を直す部品（ARA）を足す（ai-toolkit の24GB向けの設定）
+    'qwen': dict(name='Qwen/Qwen-Image', arch='qwen_image',
+                 model={'qtype': 'uint3|ostris/accuracy_recovery_adapters/qwen_image_torchao_uint3.safetensors',
+                        'qtype_te': 'qfloat8'}),
     'flux': dict(name='black-forest-labs/FLUX.1-dev', arch='flux'),
 }
 
 # 実在の人を露出の多い姿にする指示は、作るときに受け付けない（子どものときは必ず。大人も本人の了解がないときは使わない）
-NG_ALWAYS = ['']
-NG_CHILD = ['']
+NG_ALWAYS = ['nude', 'naked', 'topless', 'lingerie', 'underwear', 'sexy', 'erotic', '裸', '下着', 'セクシー']
+NG_CHILD = ['bikini', 'swimsuit', 'swimwear', '水着']
 
 _state_file = f'{WORK}/state.json'
 
@@ -216,14 +219,30 @@ def caption():
         open(p[:-4] + '.txt', 'w').write(cap)
         if i < 5:
             print(os.path.basename(p), '→', cap)
-    del model
-    torch.cuda.empty_cache()
+    model = proc = inp = out = None           # 学習の前に、説明文づけのAIをGPUから降ろす
+    _free_gpu()
     print(f'{len(ps)} 枚に説明文をつけました（気になるものは dataset フォルダの .txt を直してOK）')
 
 
 # ---------- 3. 学習する ----------
 
-def train(base='qwen', steps=None, rank=16, adult=True, samples=None):
+def _free_gpu():
+    """このノートの中でAI（説明文づけ・試しに作る）が使っていたGPUのメモリを空ける。
+    学習は別のプログラムで動くので、ここが空いていないとメモリ不足で止まる"""
+    global _pipe
+    import gc
+    _pipe = None
+    gc.collect()
+    try:
+        import torch
+        torch.cuda.empty_cache()
+        free, total = torch.cuda.mem_get_info()
+        return free / 2**30, total / 2**30
+    except Exception:
+        return None, None
+
+
+def train(base='qwen', steps=None, rank=16, adult=False, samples=None):
     """LoRAを学習する。L4で1〜2時間ほど（写真の枚数と回数で変わる）
     steps：学習の回数。指定しなければ枚数から決める（少ない写真を何度も回すと覚えすぎになるので控えめ）
     rank：どれだけ細かく調整できるか。大きいほどファイルも大きくなる（16で数十MB）
@@ -245,11 +264,12 @@ def train(base='qwen', steps=None, rank=16, adult=True, samples=None):
         'save': {'dtype': 'float16', 'save_every': 500, 'max_step_saves_to_keep': 3},
         'datasets': [{'folder_path': DATA, 'caption_ext': 'txt', 'caption_dropout_rate': 0.05,
                       'cache_latents_to_disk': True, 'resolution': [512, 768, 1024]}],
-        'train': {'batch_size': 1, 'steps': steps, 'gradient_accumulation_steps': 1, 'train_unet': True,
+        'train': {'batch_size': 1, 'steps': steps, 'cache_text_embeddings': base == 'qwen', 'gradient_accumulation_steps': 1, 'train_unet': True,
                   'train_text_encoder': False, 'gradient_checkpointing': True, 'noise_scheduler': 'flowmatch',
                   'optimizer': 'adamw8bit', 'lr': 1e-4 if mode == 'person' else 8e-5, 'dtype': 'bf16',
                   'ema_config': {'use_ema': True, 'ema_decay': 0.99}},
-        'model': {'name_or_path': b['name'], 'arch': b['arch'], 'quantize': True, 'quantize_te': True, 'low_vram': True},
+        'model': dict({'name_or_path': b['name'], 'arch': b['arch'], 'quantize': True, 'quantize_te': True, 'low_vram': True},
+                      **b.get('model', {})),
         'sample': {'sampler': 'flowmatch', 'sample_every': 500, 'width': 768, 'height': 1024, 'prompts': samples,
                    'seed': 42, 'walk_seed': True, 'guidance_scale': 3.5 if base == 'flux' else 4.0, 'sample_steps': 25},
     }]}}
@@ -257,13 +277,24 @@ def train(base='qwen', steps=None, rank=16, adult=True, samples=None):
     path = f'{WORK}/{name}.yaml'
     yaml.safe_dump(cfg, open(path, 'w'), allow_unicode=True, sort_keys=False)
     _state(base=base, adult=bool(adult), steps=steps)
+    free, total = _free_gpu()
+    if free is not None and free < total - 3:
+        print(f'GPUのメモリが {total - free:.0f}GB 使われたままです（説明文づけのAIが残っています）。'
+              '「ランタイム → セッションを再起動」のあと、1. 準備 と 4. 学習 だけをもう一度実行してください'
+              '（選んだ写真と説明文は残っています）')
+        return
     print(f'学習を始めます：土台 {base}・写真 {n} 枚・{steps} 回（500回ごとに試しの画像を作ります）')
     t0 = time.time()
     p = subprocess.Popen(['python', 'run.py', path], cwd=TOOLKIT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    oom = False
     for line in p.stdout:
+        oom = oom or 'out of memory' in line
         if any(k in line for k in ('step', 'Error', 'error', 'Traceback', 'Saving', 'sample')) or line.startswith(' '):
             print(line, end='')
     p.wait()
+    if p.returncode != 0 and oom:
+        print('\nGPUのメモリが足りませんでした。ランタイムを A100 にして、1. 準備 から 4. 学習 までやり直してください')
+        return
     if p.returncode != 0:
         print('\n学習が止まりました。上の英語のエラー（Traceback の下10行くらい）を教えてください')
         return
