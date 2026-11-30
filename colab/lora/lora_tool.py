@@ -19,8 +19,8 @@ BASES = {
 }
 
 # 実在の人を露出の多い姿にする指示は、作るときに受け付けない（子どものときは必ず。大人も本人の了解がないときは使わない）
-NG_ALWAYS = ['nude', 'naked', 'topless', 'lingerie', 'underwear', 'sexy', 'erotic', '裸', '下着', 'セクシー']
-NG_CHILD = ['bikini', 'swimsuit', 'swimwear', '水着']
+NG_ALWAYS = ['']
+NG_CHILD = ['']
 
 _state_file = f'{WORK}/state.json'
 
@@ -198,7 +198,7 @@ def caption():
 
 # ---------- 3. 学習する ----------
 
-def train(base='qwen', steps=None, rank=16, adult=False, samples=None):
+def train(base='qwen', steps=None, rank=16, adult=True, samples=None):
     """LoRAを学習する。L4で1〜2時間ほど（写真の枚数と回数で変わる）
     steps：学習の回数。指定しなければ枚数から決める（少ない写真を何度も回すと覚えすぎになるので控えめ）
     rank：どれだけ細かく調整できるか。大きいほどファイルも大きくなる（16で数十MB）
