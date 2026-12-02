@@ -458,15 +458,101 @@ function removeAllPhotos(){
 
 // 手・コントローラーの位置（グリップ）
 const grips = [0,1].map(i => { const g = renderer.xr.getControllerGrip(i); scene.add(g); return g; });
+// 素手（ハンドトラッキング）の関節。つながったときに左右どちらの手かを覚える
+const hands = [0,1].map(i => {
+  const h = renderer.xr.getHand(i);
+  h.userData.side = null;
+  h.addEventListener('connected', e => { h.userData.side = e.data.hand ? e.data.handedness : null; });
+  h.addEventListener('disconnected', () => { h.userData.side = null; });
+  scene.add(h);
+  return h;
+});
+// 関節がとれていれば、その位置（とれていなければ null）
+function joint(h, name){
+  if (!h.visible || !h.userData.side) return null;          // 素手でない（コントローラーを持っている）
+  const j = h.joints && h.joints[name];
+  return j && j.visible ? j.position : null;
+}
 const handQ = new THREE.Quaternion();
+const hv = { a: new THREE.Vector3(), b: new THREE.Vector3(), n: new THREE.Vector3() };
 function updateHands(){
   grips.forEach((g, i) => {
     const u = A.handU['uHand' + i].value;
+    const dir = A.handU['uHandDir' + i].value, side = A.handU['uHandSide' + i].value;
+    const h = hands[i];
+    const w = joint(h, 'wrist'), mid = joint(h, 'middle-finger-phalanx-proximal'),
+          ix = joint(h, 'index-finger-metacarpal'), pk = joint(h, 'pinky-finger-metacarpal');
+    if (renderer.xr.isPresenting && w && mid && ix && pk){
+      // 素手：手のひらの真ん中から、指の付け根の向きに伸ばす。横は人差し指〜小指の向き
+      u.addVectors(w, mid).multiplyScalar(0.5);
+      dir.subVectors(mid, w).normalize();
+      side.subVectors(ix, pk);
+      side.addScaledVector(dir, -side.dot(dir)).normalize();
+      return;
+    }
     if (renderer.xr.isPresenting && g.visible) g.getWorldPosition(u);
     else u.copy(A.FAR);
     controllers[i].getWorldQuaternion(handQ);
-    A.handU['uHandDir' + i].value.set(0, 0, -1).applyQuaternion(handQ).normalize();
+    dir.set(0, 0, -1).applyQuaternion(handQ).normalize();
+    side.set(1, 0, 0).applyQuaternion(handQ).normalize();
   });
+}
+
+// ===== 素手でメニューを出す =====
+//   左手（なければ右手）の手のひらを顔に向けると、手のひらの上に歯車のボタンが出る。
+//   それをもう片方の手の人差し指で触ると、調整パネルが開く（もう一度触ると閉じる）
+const gearCv = document.createElement('canvas'); gearCv.width = gearCv.height = 128;
+(() => {
+  const g = gearCv.getContext('2d');
+  g.fillStyle = 'rgba(18,22,30,0.9)'; g.beginPath(); g.arc(64, 64, 60, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = '#7cf'; g.lineWidth = 6; g.stroke();
+  g.fillStyle = '#fff'; g.font = 'bold 72px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('⚙', 64, 68);
+})();
+const gearBtn = new THREE.Mesh(new THREE.CircleGeometry(0.02, 32),
+  new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(gearCv), transparent: true, depthTest: false }));
+gearBtn.material.map.colorSpace = THREE.SRGBColorSpace;
+gearBtn.renderOrder = 1003;
+gearBtn.visible = false;
+scene.add(gearBtn);
+const gearState = { armed: true, show: 0 };
+function toggleMenus(){
+  if (A.uiPanels.some(p => p.mesh.visible)) A.uiPanels.forEach(p => p.close());   // ほかのパネルが出ていれば閉じる
+  else togglePanel();
+}
+function updateHandMenu(){
+  gearBtn.visible = false;
+  if (!renderer.xr.isPresenting) return;
+  // ボタンを出す手：左手を優先
+  const order = [...hands].sort((a, b) => (b.userData.side === 'left') - (a.userData.side === 'left'));
+  camera.getWorldPosition(tmpP);
+  for (const h of order){
+    const w = joint(h, 'wrist'), ix = joint(h, 'index-finger-metacarpal'),
+          pk = joint(h, 'pinky-finger-metacarpal'), mid = joint(h, 'middle-finger-phalanx-proximal');
+    if (!w || !ix || !pk || !mid) continue;
+    // 手のひらの向き（右手と左手で向きが逆になる）
+    hv.a.subVectors(ix, w); hv.b.subVectors(pk, w);
+    hv.n.crossVectors(hv.a, hv.b);
+    if (h.userData.side === 'left') hv.n.negate();
+    hv.n.normalize();
+    const c = hv.a.copy(w).add(mid).multiplyScalar(0.5);          // 手のひらの真ん中
+    const toEye = hv.b.subVectors(tmpP, c).normalize();
+    if (hv.n.dot(toEye) < 0.55) continue;                         // 手のひらが顔を向いていない
+    gearBtn.position.copy(c).addScaledVector(hv.n, 0.06);
+    gearBtn.lookAt(tmpP);
+    gearBtn.visible = true;
+    // もう片方の手の人差し指の先で触る
+    const other = hands.find(o => o !== h);
+    const tip = other && joint(other, 'index-finger-tip');
+    const d = tip ? tip.distanceTo(gearBtn.position) : 9;
+    gearBtn.scale.setScalar(d < 0.06 ? 1.25 : 1);
+    if (d < 0.025 && gearState.armed){
+      gearState.armed = false;
+      toggleMenus();
+    }
+    if (d > 0.05) gearState.armed = true;
+    return;
+  }
 }
 
 function pressed(c, idx){
@@ -508,8 +594,7 @@ renderer.setAnimationLoop((time, frame) => {
   for (const c of controllers){
     if (pressed(c, 3)){
       if (c.userData.held) deleteHeld(c);   // つかんでいれば その写真を削除
-      else if (A.uiPanels.some(p => p.mesh.visible)) A.uiPanels.forEach(p => p.close());   // ほかのパネルが出ていれば閉じる
-      else togglePanel();                   // つかんでいなければ 調整パネル
+      else toggleMenus();                   // つかんでいなければ 調整パネル（ほかのパネルが出ていれば閉じる）
     }
     if (pressed(c, 4) && c.userData.held){
       const m = c.userData.held;
@@ -543,6 +628,7 @@ renderer.setAnimationLoop((time, frame) => {
   updatePanelHover();
   updateFade();
   updateHands();
+  updateHandMenu();
   renderer.render(scene, camera);
 });
 

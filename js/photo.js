@@ -19,18 +19,21 @@ uniform sampler2D map;
 uniform sampler2D maskMap;
 uniform sampler2D depthMap;
 uniform float uCut, uThresh, uDepthCut, uRef, uOpacity, uShadow;
-uniform vec3 uHand0, uHand1, uHandDir0, uHandDir1;
-uniform float uHandR, uHandLen, uTear;
+uniform vec3 uHand0, uHand1, uHandDir0, uHandDir1, uHandSide0, uHandSide1;
+uniform float uHandR, uHandW, uHandLen, uTear;
 varying vec2 vUv;
 varying vec3 vWorld;
 varying vec3 vLocal;
 // 手から前方へ伸びる楕円体の中で 1 未満になる値
-float handShape(vec3 p, vec3 hand, vec3 dir){
+//   前（指の向き）の長さ・横（親指〜小指の向き）の幅・厚み（手の甲〜手のひらの向き）を別々に決められる
+float handShape(vec3 p, vec3 hand, vec3 dir, vec3 side){
   float a = max(uHandR, (uHandLen + uHandR) * 0.5);
   vec3 v = p - (hand + dir * (a - uHandR));
   float along = dot(v, dir);
-  float perp = length(v - along * dir);
-  return length(vec2(along / a, perp / uHandR));
+  vec3 rest = v - along * dir;
+  float s = dot(rest, side);
+  float t = length(rest - s * side);
+  return length(vec3(along / a, s / uHandW, t / uHandR));
 }
 void main(){
   if (uOpacity < 0.01) discard;
@@ -58,9 +61,9 @@ void main(){
   float alpha = (uShadow > 0.5 ? 0.55 : 1.0) * uOpacity;
   // 自分の手（コントローラー）の周りは透明にして、本物の手が見えるようにする
   if (uHandR > 0.001){
-    float q = min(handShape(vWorld, uHand0, uHandDir0), handShape(vWorld, uHand1, uHandDir1));
+    float q = min(handShape(vWorld, uHand0, uHandDir0, uHandSide0), handShape(vWorld, uHand1, uHandDir1, uHandSide1));
     if (q < 1.0) discard;
-    alpha *= smoothstep(1.0, 1.0 + 0.04 / uHandR, q);
+    alpha *= smoothstep(1.0, 1.0 + 0.04 / min(uHandR, uHandW), q);
   }
   gl_FragColor = vec4(col, alpha);
   #include <colorspace_fragment>
@@ -73,7 +76,10 @@ const handU = A.handU = {
   uHand1: { value: A.FAR.clone() },
   uHandDir0: { value: new THREE.Vector3(0, 0, -1) },
   uHandDir1: { value: new THREE.Vector3(0, 0, -1) },
+  uHandSide0: { value: new THREE.Vector3(1, 0, 0) },
+  uHandSide1: { value: new THREE.Vector3(1, 0, 0) },
   uHandR: { value: settings.handHole },
+  uHandW: { value: settings.handWide },
   uHandLen: { value: settings.handLen },
 };
 
@@ -188,6 +194,7 @@ A.applyGeometry = mesh => {
 // しきい値・後ろを削る・裏側 を反映
 A.applyLook = () => {
   handU.uHandR.value = settings.handHole;
+  handU.uHandW.value = settings.handWide;
   handU.uHandLen.value = settings.handLen;
   for (const m of photos){
     for (const mat of [m.material, m.userData.back.material]){
