@@ -341,8 +341,10 @@ def _check(prompt, adult):
             raise ValueError(f'この指示には使えない言葉が入っています：{w}')
 
 
-def generate(prompt, n=4, lora=None, strength=1.0, seed=0, width=768, height=1024):
+def generate(prompt, n=4, lora=None, strength=1.0, seed=0, width=768, height=1024, negative=''):
     """学習したLoRAで画像を作る。prompt に呼び名を入れる（例 'rin wearing a kimono at a shrine, photo'）
+    negative：出てほしくないもの（英語。例 'blurry, deformed hands, extra fingers'）。
+              flux では入れると2倍ほど時間がかかる（入れたときだけ、出てほしくないものから離す計算をするため）
     lora：使うファイル。指定しなければ最後にできたもの。覚えすぎなら途中のファイル（lora_files() で一覧）を使う
     strength：LoRAの効きの強さ。顔が弱ければ 1.1、絵が崩れるなら 0.8 など"""
     global _pipe
@@ -371,9 +373,11 @@ def generate(prompt, n=4, lora=None, strength=1.0, seed=0, width=768, height=102
         g = torch.Generator('cpu').manual_seed(seed + i)
         kw = dict(prompt=prompt, width=width, height=height, num_inference_steps=30, generator=g)
         if s.get('base', 'qwen') == 'qwen':
-            kw.update(negative_prompt=' ', true_cfg_scale=4.0)
+            kw.update(negative_prompt=negative or ' ', true_cfg_scale=4.0)
         else:
             kw.update(guidance_scale=3.5)
+            if negative:
+                kw.update(negative_prompt=negative, true_cfg_scale=4.0)
         img = _pipe(**kw).images[0]
         path = f'{WORK}/generated/{s["name"]}_{int(time.time())}_{i}.png'
         img.save(path)
