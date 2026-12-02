@@ -21,6 +21,8 @@ uniform sampler2D depthMap;
 uniform float uCut, uThresh, uDepthCut, uRef, uOpacity, uShadow;
 uniform vec3 uHand0, uHand1, uHandDir0, uHandDir1, uHandSide0, uHandSide1;
 uniform float uHandR, uHandW, uHandLen, uTear;
+uniform vec3 uBody;
+uniform float uBodyR;
 varying vec2 vUv;
 varying vec3 vWorld;
 varying vec3 vLocal;
@@ -65,6 +67,14 @@ void main(){
     if (q < 1.0) discard;
     alpha *= smoothstep(1.0, 1.0 + 0.04 / min(uHandR, uHandW), q);
   }
+  // 自分の体の周り（頭の上から足もとまでの縦長の筒。上は丸い）は透明にして、写真に体がめり込まないようにする
+  if (uBodyR > 0.001){
+    float r = length(vWorld.xz - uBody.xz) / uBodyR;
+    float up = max(0.0, vWorld.y - uBody.y) / uBodyR;
+    float q = length(vec2(r, up));
+    if (q < 1.0) discard;
+    alpha *= smoothstep(1.0, 1.0 + 0.06 / uBodyR, q);
+  }
   gl_FragColor = vec4(col, alpha);
   #include <colorspace_fragment>
 }`;
@@ -81,6 +91,8 @@ const handU = A.handU = {
   uHandR: { value: settings.handHole },
   uHandW: { value: settings.handWide },
   uHandLen: { value: settings.handLen },
+  uBody: { value: A.FAR.clone() },          // 体の筒の中心（x, z）と、てっぺんの高さ（y）
+  uBodyR: { value: settings.bodyHole },
 };
 
 // 「段差で切り離す」の強さ → 切り離す傾き（0＝しない。強いほど、ゆるい段差でも切る）
@@ -196,6 +208,7 @@ A.applyLook = () => {
   handU.uHandR.value = settings.handHole;
   handU.uHandW.value = settings.handWide;
   handU.uHandLen.value = settings.handLen;
+  handU.uBodyR.value = settings.bodyHole;
   for (const m of photos){
     for (const mat of [m.material, m.userData.back.material]){
       mat.uniforms.uThresh.value = settings.thresh;
