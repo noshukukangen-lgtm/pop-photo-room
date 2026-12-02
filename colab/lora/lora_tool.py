@@ -265,7 +265,7 @@ def _free_gpu():
 
 
 def train(base='qwen', steps=None, rank=16, adult=False, samples=None):
-    """LoRAを学習する。土台 qwen は A100 がおすすめ（L4だとメモリが足りないことがある）
+    """LoRAを学習する。土台 qwen は L4 だと一部をパソコン側のメモリに置くので遅め（A100 なら速く、仕上がりも少し良い）
     steps：学習の回数。指定しなければ枚数から決める（少ない写真を何度も回すと覚えすぎになるので控えめ）
     rank：どれだけ細かく調整できるか。大きいほどファイルも大きくなる（16で数十MB）
     adult：大人で、本人の了解があるときだけ True（作るときの服装の制限が少しゆるくなる）"""
@@ -281,6 +281,11 @@ def train(base='qwen', steps=None, rank=16, adult=False, samples=None):
     if base == 'qwen' and gpu_gb >= 35:
         # A100（40GB以上）なら、土台を3ビットまで縮めずに8ビットで持てる（顔の細かさが少し良くなる）
         model_extra['qtype'] = 'float8_e4m3fn'
+    elif base == 'qwen':
+        # L4（22GB）では、土台の一部（約35%）と文章を読む部品の一部（約60%）をパソコン側のメモリに置いておき、
+        # 使う瞬間だけGPUに運ぶ（ai-toolkit の layer offloading）。そのぶん遅くなる（1.3〜2倍ほど）
+        model_extra.update(layer_offloading=True, layer_offloading_transformer_percent=0.35,
+                           layer_offloading_text_encoder_percent=0.6)
     if samples is None:
         samples = [f'{name} smiling at a park in autumn, natural light, photo',
                    f'{name} wearing a casual sweater at home, sitting on a sofa, photo',
@@ -311,8 +316,8 @@ def train(base='qwen', steps=None, rank=16, adult=False, samples=None):
               '（選んだ写真と説明文は残っています）')
         return
     if base == 'qwen' and gpu_gb < 35:
-        print(f'GPUのメモリは {gpu_gb:.0f}GB です。土台 qwen は L4 だとメモリが足りずに止まることがあります。'
-              '止まったら A100 で、または土台を flux にして試してください')
+        print(f'GPUのメモリは {gpu_gb:.0f}GB です。土台の一部をパソコン側のメモリに置いて学習します（A100より遅め）。'
+              '止まったら A100 で試してください')
     print(f'学習を始めます：土台 {base}・写真 {n} 枚・{steps} 回（500回ごとに試しの画像を作ります）')
     t0 = time.time()
     env = dict(os.environ, PYTORCH_CUDA_ALLOC_CONF='expandable_segments:True')   # メモリの細切れを減らす
