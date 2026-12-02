@@ -475,7 +475,17 @@ function joint(h, name){
 }
 const handQ = new THREE.Quaternion();
 const hv = { a: new THREE.Vector3(), b: new THREE.Vector3(), n: new THREE.Vector3() };
+const bodyCam = new THREE.Vector3(), bodyDir = new THREE.Vector3();
 function updateHands(){
+  // 体の筒：目の位置から少し後ろ（頭の真ん中・背骨のあたり）を軸にして、頭の上12cmまで
+  const body = A.handU.uBody.value;
+  if (renderer.xr.isPresenting){
+    camera.getWorldPosition(bodyCam);
+    camera.getWorldDirection(bodyDir);
+    bodyDir.y = 0;
+    if (bodyDir.lengthSq() > 1e-4) bodyDir.normalize();
+    body.set(bodyCam.x - bodyDir.x * 0.08, bodyCam.y + 0.12, bodyCam.z - bodyDir.z * 0.08);
+  } else body.copy(A.FAR);
   grips.forEach((g, i) => {
     const u = A.handU['uHand' + i].value;
     const dir = A.handU['uHandDir' + i].value, side = A.handU['uHandSide' + i].value;
