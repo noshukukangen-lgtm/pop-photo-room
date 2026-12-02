@@ -89,28 +89,39 @@ def _sharpness(img):
     return cv2.Laplacian(g, cv2.CV_64F).var()
 
 
-def prepare(name, mode='person', max_photos=None, min_side=768, blur_cut=60, near_dup=6):
-    """写真のZIP（または写真そのもの）をアップロードして、学習に向いたものを自動で選ぶ
+def prepare(name, mode='person', zip=None, max_photos=None, min_side=768, blur_cut=60, near_dup=6):
+    """写真のZIP（または写真そのもの）から、学習に向いたものを自動で選ぶ
     name: 呼び名（英数字。例 'rin' / 'ojisan'） mode: 'person' か 'concept'
+    zip: 左のファイル欄にアップロードしたZIPの場所（例 '/content/rin.zip'）。大きいZIPはこちらで（メモリを使わない）
+         指定しなければ、選ぶ画面が出る（大きいZIPだとメモリが足りなくなって止まることがある）
     外すもの：小さすぎる写真、ぼやけた写真、ほぼ同じ写真の2枚目以降"""
-    from google.colab import files
     import imagehash
     assert re.fullmatch(r'[A-Za-z0-9_]+', name), '呼び名は英数字で（例 rin）'
     assert mode in ('person', 'concept')
+    if zip:
+        assert os.path.exists(zip), f'{zip} が見つかりません。左のファイル欄でアップロードが終わったか（ファイル名の横の丸が消えたか）確認してください'
     shutil.rmtree(RAW, ignore_errors=True)
     shutil.rmtree(DATA, ignore_errors=True)
     os.makedirs(RAW)
     os.makedirs(DATA)
-    print('写真をまとめたZIP（または写真）を選んでください。大きいZIPは数分かかります')
-    for fn, data in files.upload().items():
-        tmp = os.path.join('/content', fn)
-        if fn.lower().endswith('.zip'):
-            with zipfile.ZipFile(io.BytesIO(data)) as z:
-                z.extractall(RAW)
-        else:
-            open(os.path.join(RAW, os.path.basename(fn)), 'wb').write(data)
-        if os.path.exists(tmp):
-            os.remove(tmp)
+    if zip:
+        print(f'{os.path.basename(zip)}（{os.path.getsize(zip) / 2**30:.1f}GB）を展開しています…')
+        with zipfile.ZipFile(zip) as z:          # ディスクから少しずつ読むので、大きくてもメモリを使わない
+            z.extractall(RAW)
+    else:
+        from google.colab import files
+        print('写真をまとめたZIP（または写真）を選んでください。大きいZIP（数百MB以上）は、'
+              '左のファイル欄にドラッグしてから T.prepare(..., zip=\'/content/〜.zip\') で')
+        for fn, data in files.upload().items():
+            tmp = os.path.join('/content', fn)
+            if fn.lower().endswith('.zip'):
+                with zipfile.ZipFile(io.BytesIO(data)) as z:
+                    z.extractall(RAW)
+            else:
+                open(os.path.join(RAW, os.path.basename(fn)), 'wb').write(data)
+            data = None
+            if os.path.exists(tmp):
+                os.remove(tmp)
     paths = [p for p in glob.glob(f'{RAW}/**/*', recursive=True)
              if p.lower().endswith(('.jpg', '.jpeg', '.png', '.heic', '.webp')) and '__MACOSX' not in p]
     print(f'写真 {len(paths)} 枚を調べています')
