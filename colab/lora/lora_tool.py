@@ -15,10 +15,13 @@ TOOLKIT = '/content/ai-toolkit'
 BASES = {
     # 土台のAI。qwen＝アジア系の顔に強い（おすすめ）、flux＝写真の質感に強い（Hugging Faceで利用規約の同意が必要）
     #   qwen は大きいので、L4（24GB）に収まるよう3ビットに縮めて、縮めた分の誤差を直す部品（ARA）を足す（ai-toolkit の24GB向けの設定）
+    #   文章を読む部品は8ビットに縮める。縮め方は ai-toolkit 自身の float8（qfloat8＝quanto は今のColabのPyTorchだと
+    #   GPUへ移すときに「Couldn't swap QLinear.weight」で止まる）
     'qwen': dict(name='Qwen/Qwen-Image', arch='qwen_image',
                  model={'qtype': 'uint3|ostris/accuracy_recovery_adapters/qwen_image_torchao_uint3.safetensors',
-                        'qtype_te': 'qfloat8'}),
-    'flux': dict(name='black-forest-labs/FLUX.1-dev', arch='flux'),
+                        'qtype_te': 'float8_e4m3fn'}),
+    'flux': dict(name='black-forest-labs/FLUX.1-dev', arch='flux',
+                 model={'qtype': 'float8_e4m3fn', 'qtype_te': 'float8_e4m3fn'}),   # 同じ理由で quanto を使わない
 }
 
 # 実在の人を露出の多い姿にする指示は、作るときに受け付けない（子どものときは必ず。大人も本人の了解がないときは使わない）
