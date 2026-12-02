@@ -21,7 +21,7 @@ scene.add(mesh);
 
 let items = [], placed = new Set(), page = 0, busy = null, msg = '', armDel = { id: null, t: 0 };
 const bitmaps = new Map();
-const panelObj = { mesh, hoverIds: [null, null] };
+const panelObj = { mesh, hoverIds: [null, null], dragTop: HEAD / PH };   // dragTop：上から何割までをつかむと移動できるか
 
 function rr(g, x, y, w, h, r){
   g.beginPath();
@@ -69,6 +69,7 @@ function draw(){
   g.fillStyle = '#8ab'; g.font = '30px sans-serif'; g.textAlign = 'right';
   g.fillText(`${items.length} 本・${page + 1} / ${pages}`, PW - 32, HEAD / 2 + 4);
   const hov = panelObj.hoverIds || [];
+  if (A.drawGrabber) A.drawGrabber(g, PW, HEAD, hov.includes('drag'));   // 上の帯をつかむと移動できる
   const bs = buttons();
   if (!items.length){
     g.fillStyle = '#ccd'; g.font = '34px sans-serif'; g.textAlign = 'center';
@@ -171,7 +172,7 @@ Object.assign(panelObj, {
 A.uiPanels.push(panelObj);
 
 A.openLibrary = like => {
-  A.showPanelAt(mesh, like);
+  if (!(A.placeMenu && A.placeMenu(mesh))) A.showPanelAt(mesh, like);
   msg = '';
   refresh();
 };
