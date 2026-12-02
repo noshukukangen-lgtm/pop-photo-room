@@ -240,6 +240,14 @@ def caption():
 
 # ---------- 3. 学習する ----------
 
+def _gpu_gb():
+    try:
+        import torch
+        return torch.cuda.get_device_properties(0).total_memory / 2**30
+    except Exception:
+        return 0
+
+
 def _free_gpu():
     """このノートの中でAI（説明文づけ・試しに作る）が使っていたGPUのメモリを空ける。
     学習は別のプログラムで動くので、ここが空いていないとメモリ不足で止まる"""
@@ -257,7 +265,7 @@ def _free_gpu():
 
 
 def train(base='qwen', steps=None, rank=16, adult=False, samples=None):
-    """LoRAを学習する。L4で1〜2時間ほど（写真の枚数と回数で変わる）
+    """LoRAを学習する。土台 qwen は A100 がおすすめ（L4だとメモリが足りないことがある）
     steps：学習の回数。指定しなければ枚数から決める（少ない写真を何度も回すと覚えすぎになるので控えめ）
     rank：どれだけ細かく調整できるか。大きいほどファイルも大きくなる（16で数十MB）
     adult：大人で、本人の了解があるときだけ True（作るときの服装の制限が少しゆるくなる）"""
@@ -268,6 +276,11 @@ def train(base='qwen', steps=None, rank=16, adult=False, samples=None):
     if steps is None:
         steps = min(3000, max(1200, n * 60)) if mode == 'person' else min(4000, max(2000, n * 15))
     b = BASES[base]
+    model_extra = dict(b.get('model', {}))
+    gpu_gb = _gpu_gb()
+    if base == 'qwen' and gpu_gb >= 35:
+        # A100（40GB以上）なら、土台を3ビットまで縮めずに8ビットで持てる（顔の細かさが少し良くなる）
+        model_extra['qtype'] = 'float8_e4m3fn'
     if samples is None:
         samples = [f'{name} smiling at a park in autumn, natural light, photo',
                    f'{name} wearing a casual sweater at home, sitting on a sofa, photo',
@@ -282,8 +295,8 @@ def train(base='qwen', steps=None, rank=16, adult=False, samples=None):
                   'train_text_encoder': False, 'gradient_checkpointing': True, 'noise_scheduler': 'flowmatch',
                   'optimizer': 'adamw8bit', 'lr': 1e-4 if mode == 'person' else 8e-5, 'dtype': 'bf16',
                   'ema_config': {'use_ema': True, 'ema_decay': 0.99}},
-        'model': dict({'name_or_path': b['name'], 'arch': b['arch'], 'quantize': True, 'quantize_te': True, 'low_vram': True},
-                      **b.get('model', {})),
+        'model': dict({'name_or_path': b['name'], 'arch': b['arch'], 'quantize': True, 'quantize_te': True,
+                       'low_vram': gpu_gb < 35}, **model_extra),
         'sample': {'sampler': 'flowmatch', 'sample_every': 500, 'width': 768, 'height': 1024, 'prompts': samples,
                    'seed': 42, 'walk_seed': True, 'guidance_scale': 3.5 if base == 'flux' else 4.0, 'sample_steps': 25},
     }]}}
@@ -297,9 +310,14 @@ def train(base='qwen', steps=None, rank=16, adult=False, samples=None):
               '「ランタイム → セッションを再起動」のあと、1. 準備 と 4. 学習 だけをもう一度実行してください'
               '（選んだ写真と説明文は残っています）')
         return
+    if base == 'qwen' and gpu_gb < 35:
+        print(f'GPUのメモリは {gpu_gb:.0f}GB です。土台 qwen は L4 だとメモリが足りずに止まることがあります。'
+              '止まったら A100 で、または土台を flux にして試してください')
     print(f'学習を始めます：土台 {base}・写真 {n} 枚・{steps} 回（500回ごとに試しの画像を作ります）')
     t0 = time.time()
-    p = subprocess.Popen(['python', 'run.py', path], cwd=TOOLKIT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    env = dict(os.environ, PYTORCH_CUDA_ALLOC_CONF='expandable_segments:True')   # メモリの細切れを減らす
+    p = subprocess.Popen(['python', 'run.py', path], cwd=TOOLKIT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, env=env)
     oom = False
     for line in p.stdout:
         oom = oom or 'out of memory' in line
@@ -307,7 +325,8 @@ def train(base='qwen', steps=None, rank=16, adult=False, samples=None):
             print(line, end='')
     p.wait()
     if p.returncode != 0 and oom:
-        print('\nGPUのメモリが足りませんでした。ランタイムを A100 にして、1. 準備 から 4. 学習 までやり直してください')
+        print('\nGPUのメモリが足りませんでした。ランタイムを A100 にして、1. 準備 から 4. 学習 までやり直してください'
+              '（A100 なら土台を8ビットで持てるので、仕上がりも少し良くなります）')
         return
     if p.returncode != 0:
         print('\n学習が止まりました。上の英語のエラー（Traceback の下10行くらい）を教えてください')
