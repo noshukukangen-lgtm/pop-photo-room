@@ -264,6 +264,26 @@ def _free_gpu():
         return None, None
 
 
+def _run(path):
+    """ai-toolkit で学習を1回動かす。(終わりの番号, メモリ不足だったか) を返す"""
+    env = dict(os.environ, PYTORCH_CUDA_ALLOC_CONF='expandable_segments:True')   # メモリの細切れを減らす
+    p = subprocess.Popen(['python', 'run.py', path], cwd=TOOLKIT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, env=env)
+    oom, in_cfg = False, False
+    for line in p.stdout:
+        oom = oom or 'out of memory' in line
+        if line.startswith('{') or line.startswith('    "'):       # 最初に出る設定の一覧は表示しない
+            in_cfg = True
+            continue
+        if in_cfg and line.startswith(('    ', '}')):
+            continue
+        in_cfg = False
+        if any(k in line for k in ('step', 'Error', 'error', 'Traceback', 'Saving', 'sample')) or line.startswith(' '):
+            print(line, end='')
+    p.wait()
+    return p.returncode, oom
+
+
 def train(base='qwen', steps=None, rank=16, adult=False, samples=None):
     """LoRAを学習する。土台 qwen は L4 だと一部をパソコン側のメモリに置くので遅め（A100 なら速く、仕上がりも少し良い）
     steps：学習の回数。指定しなければ枚数から決める（少ない写真を何度も回すと覚えすぎになるので控えめ）
@@ -282,10 +302,11 @@ def train(base='qwen', steps=None, rank=16, adult=False, samples=None):
         # A100（40GB以上）なら、土台を3ビットまで縮めずに8ビットで持てる（顔の細かさが少し良くなる）
         model_extra['qtype'] = 'float8_e4m3fn'
     elif base == 'qwen':
-        # L4（22GB）では、土台の一部（約35%）と文章を読む部品の一部（約60%）をパソコン側のメモリに置いておき、
-        # 使う瞬間だけGPUに運ぶ（ai-toolkit の layer offloading）。そのぶん遅くなる（1.3〜2倍ほど）
-        model_extra.update(layer_offloading=True, layer_offloading_transformer_percent=0.35,
-                           layer_offloading_text_encoder_percent=0.6)
+        # L4（22GB）では、土台と文章を読む部品をパソコン側のメモリに置いておき、使う瞬間だけGPUに運ぶ
+        # （ai-toolkit の layer offloading）。文章を読む部品は最初に説明文を読むときしか使わないので全部置く。
+        # 土台は、まず6割を置いてみて、それでも足りなければ全部置いてやり直す（全部置くと遅くなる）
+        model_extra.update(layer_offloading=True, layer_offloading_transformer_percent=0.6,
+                           layer_offloading_text_encoder_percent=1.0)
     if samples is None:
         samples = [f'{name} smiling at a park in autumn, natural light, photo',
                    f'{name} wearing a casual sweater at home, sitting on a sofa, photo',
@@ -307,7 +328,6 @@ def train(base='qwen', steps=None, rank=16, adult=False, samples=None):
     }]}}
     os.makedirs(OUT, exist_ok=True)
     path = f'{WORK}/{name}.yaml'
-    yaml.safe_dump(cfg, open(path, 'w'), allow_unicode=True, sort_keys=False)
     _state(base=base, adult=bool(adult), steps=steps)
     free, total = _free_gpu()
     if free is not None and free < total - 3:
@@ -315,26 +335,28 @@ def train(base='qwen', steps=None, rank=16, adult=False, samples=None):
               '「ランタイム → セッションを再起動」のあと、1. 準備 と 4. 学習 だけをもう一度実行してください'
               '（選んだ写真と説明文は残っています）')
         return
-    if base == 'qwen' and gpu_gb < 35:
-        print(f'GPUのメモリは {gpu_gb:.0f}GB です。土台の一部をパソコン側のメモリに置いて学習します（A100より遅め）。'
-              '止まったら A100 で試してください')
+    offload = base == 'qwen' and gpu_gb < 35
+    if offload:
+        print(f'GPUのメモリは {gpu_gb:.0f}GB です。土台の一部をパソコン側のメモリに置いて学習します（A100より遅め）')
     print(f'学習を始めます：土台 {base}・写真 {n} 枚・{steps} 回（500回ごとに試しの画像を作ります）')
     t0 = time.time()
-    env = dict(os.environ, PYTORCH_CUDA_ALLOC_CONF='expandable_segments:True')   # メモリの細切れを減らす
-    p = subprocess.Popen(['python', 'run.py', path], cwd=TOOLKIT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         text=True, env=env)
-    oom = False
-    for line in p.stdout:
-        oom = oom or 'out of memory' in line
-        if any(k in line for k in ('step', 'Error', 'error', 'Traceback', 'Saving', 'sample')) or line.startswith(' '):
-            print(line, end='')
-    p.wait()
-    if p.returncode != 0 and oom:
-        print('\nGPUのメモリが足りませんでした。ランタイムを A100 にして、1. 準備 から 4. 学習 までやり直してください'
-              '（A100 なら土台を8ビットで持てるので、仕上がりも少し良くなります）')
-        return
-    if p.returncode != 0:
-        print('\n学習が止まりました。上の英語のエラー（Traceback の下10行くらい）を教えてください')
+    tries = [0.6, 1.0] if offload else [None]
+    for k, pct in enumerate(tries):
+        if pct is not None:
+            cfg['config']['process'][0]['model']['layer_offloading_transformer_percent'] = pct
+        yaml.safe_dump(cfg, open(path, 'w'), allow_unicode=True, sort_keys=False)
+        code, oom = _run(path)
+        if code == 0:
+            break
+        if oom and k + 1 < len(tries):
+            print(f'\nGPUのメモリが足りなかったので、土台を全部パソコン側のメモリに置いてやり直します（さらに遅くなります）。'
+                  '写真の下ごしらえは済んでいるので、そこは速く進みます')
+            continue
+        if oom:
+            print('\nGPUのメモリが足りませんでした。ランタイムを A100 にして、1. 準備 から 4. 学習 までやり直してください'
+                  '（A100 なら土台を8ビットで持てるので、仕上がりも少し良くなります）')
+        else:
+            print('\n学習が止まりました。上の英語のエラー（Traceback の下10行くらい）を教えてください')
         return
     print(f'\n学習が終わりました（{(time.time() - t0) / 60:.0f}分）')
     progress()
