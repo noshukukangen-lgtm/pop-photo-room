@@ -77,6 +77,15 @@ function rr(g, x, y, w, h, r){
   g.arcTo(x, y+h, x, y, r); g.arcTo(x, y, x+w, y, r); g.closePath();
 }
 
+// メニューの上の帯（タイトルの所）をつかむと移動できる。その印（取っ手）を描く。ほかのパネルも使う
+A.drawGrabber = (g, w, head, hot) => {
+  g.fillStyle = hot ? '#ffcc00' : 'rgba(255,255,255,0.45)';
+  rr(g, w / 2 - 90, 14, 180, 12, 6); g.fill();
+  if (hot){ g.strokeStyle = '#ffcc00'; g.lineWidth = 5; rr(g, 8, 8, w - 16, head - 8, 30); g.stroke(); }
+  g.fillStyle = hot ? '#ffcc00' : '#8ab'; g.font = '24px sans-serif'; g.textAlign = 'center';
+  g.fillText('ここをつかんで移動', w / 2, head / 2 + 22);
+};
+
 A.drawPanel = () => {
   const g = pc.getContext('2d');
   g.clearRect(0, 0, PW, PH);
@@ -86,6 +95,7 @@ A.drawPanel = () => {
   g.fillText('見え方の調整', 36, HEAD/2 + 4);
   g.fillStyle = '#8ab'; g.font = '28px sans-serif'; g.textAlign = 'right';
   g.fillText(`認識した面：${A.planes.length}`, PW - 32, HEAD/2 + 4);
+  A.drawGrabber(g, PW, HEAD, hoverIds.includes('drag'));
 
   panelRows.forEach((r, i) => {
     const cy = HEAD + i*ROWH + ROWH/2;
@@ -131,8 +141,22 @@ A.showPanelAt = (mesh, like) => {
   mesh.visible = true;
 };
 A.uiPanels = [];   // ほかのパネル：{ mesh, click(uv), hover(uv) → ボタンのid, draw(), close() }
+// 自分で動かしたメニューは、近くにいれば次も同じ場所に出す（こっちを向けて）
+A.menuPose = null;
+function placeMenu(mesh){
+  camera.getWorldPosition(tmpP);
+  const mp = A.menuPose;
+  if (mp && mp.pos.distanceTo(tmpP) < 2.5){
+    mesh.position.copy(mp.pos);
+    mesh.lookAt(tmpP);
+    return true;
+  }
+  return false;
+}
+A.placeMenu = placeMenu;
 function togglePanel(){
   if (panel.visible){ panel.visible = false; return; }
+  if (placeMenu(panel)){ A.drawPanel(); panel.visible = true; return; }
   camera.getWorldPosition(tmpP);
   camera.getWorldDirection(tmpDir);
   tmpDir.y = 0;
@@ -180,24 +204,52 @@ function buzz(c, power = 0.6, ms = 60){
   try { const h = c.userData.gamepad && c.userData.gamepad.hapticActuators; h && h[0] && h[0].pulse(power, ms); } catch (e) {}
 }
 
-// 指している場所に出す白い点
+// 指している場所に出す輪（メニューの上で、どこを指しているか分かるように）。明るい部屋でも見えるよう黒いふちつき
 function makeDot(){
-  const d = new THREE.Mesh(
-    new THREE.SphereGeometry(0.006, 12, 8),
-    new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false })
-  );
-  d.renderOrder = 1000;
+  const d = new THREE.Group();
+  const ring = (r0, r1, color, opacity) => {
+    const m = new THREE.Mesh(new THREE.RingGeometry(r0, r1, 32),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: false, side: THREE.DoubleSide }));
+    m.renderOrder = 1002;
+    d.add(m);
+    return m;
+  };
+  ring(0.009, 0.016, 0x000000, 0.45);
+  d.userData.ring = ring(0.011, 0.014, 0xffffff, 1);
+  const c = new THREE.Mesh(new THREE.CircleGeometry(0.004, 20),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, side: THREE.DoubleSide }));
+  c.renderOrder = 1002;
+  d.add(c);
   d.visible = false;
   scene.add(d);
   return d;
 }
 
+// 手から出る光の棒（1ピクセルの線では見えにくいので、太さのある棒にする）
+//   長さ1mの棒を、指している所までの長さに伸び縮みさせる。手元が太く、先が細い。黒い薄い影で明るい部屋でも見える
+function makeBeam(){
+  const group = new THREE.Group();
+  const tube = (r0, r1, mat) => {
+    const geo = new THREE.CylinderGeometry(r1, r0, 1, 12, 1, true);
+    geo.rotateX(-Math.PI / 2);          // 先（細い方）が -Z
+    geo.translate(0, 0, -0.5);          // 手元から前に 1m
+    const m = new THREE.Mesh(geo, mat);
+    m.renderOrder = 1001;               // メニューより手前に描く（メニューの裏に隠れないように）
+    m.raycast = () => {};
+    group.add(m);
+    return m;
+  };
+  const shade = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.3, depthTest: false });
+  const core = new THREE.MeshBasicMaterial({ color: CYAN, transparent: true, opacity: 0.95, depthTest: false });
+  tube(0.0055, 0.0022, shade);
+  tube(0.0032, 0.0011, core);
+  group.scale.z = 3;
+  return { group, core };
+}
+
 const controllers = [0,1].map(i => {
   const c = renderer.xr.getController(i);
-  const lineMat = new THREE.LineBasicMaterial({ color: CYAN });
-  const line = new THREE.Line(
-    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0,0,-1)]), lineMat);
-  line.scale.z = 3;
+  const { group: line, core: lineMat } = makeBeam();
   c.add(line);
   c.userData.line = line;
   c.userData.lineMat = lineMat;
@@ -211,6 +263,10 @@ const controllers = [0,1].map(i => {
     const targets = [panel, ...others.map(p => p.mesh)].filter(o => o.visible);
     if (targets.length){
       const ph = raycaster.intersectObjects(targets, false)[0];
+      if (ph && inDragZone(ph)){            // 上の帯をつかんだら、メニューを動かす
+        startDrag(c, i, ph);
+        return;
+      }
       if (ph){
         if (ph.object === panel) clickPanel(ph);
         else others.find(p => p.mesh === ph.object).click(ph.uv);
@@ -235,6 +291,7 @@ const controllers = [0,1].map(i => {
 
   c.addEventListener('selectend', () => {
     const other = controllers[1 - i];
+    if (drags[i]){ endDrag(c, i); return; }
     if (c.userData.scaler){
       c.userData.scaler = false;
       A.twoHand = null;
@@ -257,6 +314,48 @@ const controllers = [0,1].map(i => {
   return c;
 });
 
+// ===== メニューを動かす =====
+//   上の帯をつかむと、光の棒の先にくっついて動く（いつもこっちを向く）。スティックの上下で近づける・遠ざける
+const drags = [null, null];
+const dragPt = new THREE.Vector3(), dragOff = new THREE.Vector3(), dragCam = new THREE.Vector3();
+function inDragZone(hit){
+  const top = 1 - hit.uv.y;                     // 上から何割の所か
+  if (hit.object === panel) return top * PH < HEAD;
+  const p = A.uiPanels.find(q => q.mesh === hit.object);
+  return !!(p && p.dragTop && top < p.dragTop);
+}
+function startDrag(c, i, hit){
+  const local = hit.object.worldToLocal(hit.point.clone());
+  drags[i] = { mesh: hit.object, d: hit.distance, off: new THREE.Vector3(local.x, local.y, 0) };
+  c.userData.lineMat.color.set(YELLOW);
+  c.userData.dot.visible = false;
+  buzz(c, 0.4, 40);
+}
+function endDrag(c, i){
+  const m = drags[i].mesh;
+  drags[i] = null;
+  A.menuPose = { pos: m.position.clone() };     // 次に開くときもここに出す
+  c.userData.lineMat.color.set(CYAN);
+  buzz(c, 0.2, 20);
+}
+function updateDrag(){
+  camera.getWorldPosition(dragCam);
+  controllers.forEach((c, i) => {
+    const dr = drags[i];
+    if (!dr) return;
+    if (!dr.mesh.visible){ drags[i] = null; c.userData.lineMat.color.set(CYAN); return; }
+    const gp = c.userData.gamepad;
+    if (gp && gp.axes.length >= 4) dr.d = Math.min(3, Math.max(0.3, dr.d - gp.axes[3] * 0.02));
+    setRay(c);
+    dragPt.copy(raycaster.ray.origin).addScaledVector(raycaster.ray.direction, dr.d);
+    dr.mesh.position.copy(dragPt);
+    dr.mesh.lookAt(dragCam);
+    dragOff.copy(dr.off).applyQuaternion(dr.mesh.quaternion);
+    dr.mesh.position.sub(dragOff);              // つかんだ所が光の棒の先に来るように
+    c.userData.line.scale.z = dr.d;
+  });
+}
+
 // パネルのどこを指しているかを毎フレーム調べて、変わったら描き直す
 function updatePanelHover(){
   const ids = [], extra = [];
@@ -264,25 +363,32 @@ function updatePanelHover(){
   controllers.forEach((c, i) => {
     const dot = c.userData.dot;
     let hit = null;
-    if (targets.length && renderer.xr.isPresenting && !c.userData.held){
+    if (targets.length && renderer.xr.isPresenting && !c.userData.held && !drags[i]){
       setRay(c);
       hit = raycaster.intersectObjects(targets, false)[0] || null;
     }
     ids[i] = null; extra[i] = null;
+    if (drags[i]){ dot.visible = false; return; }
     if (hit){
+      hit.object.getWorldQuaternion(dot.quaternion);   // 輪をメニューの面に沿わせる
       dot.position.copy(hit.point);
       dot.visible = true;
       c.userData.line.scale.z = hit.distance;   // 光線をパネルで止める
+      const drag = inDragZone(hit);
       if (hit.object === panel){
-        const b = buttonAt(hit.uv);
-        ids[i] = b ? b.id : null;
+        const b = drag ? null : buttonAt(hit.uv);
+        ids[i] = drag ? 'drag' : (b ? b.id : null);
       } else {
         const p = A.uiPanels.find(p => p.mesh === hit.object);
-        extra[i] = { p, id: p.hover(hit.uv) };
+        extra[i] = { p, id: drag ? 'drag' : p.hover(hit.uv) };
       }
+      const on = ids[i] || (extra[i] && extra[i].id);
+      if (!c.userData.scaler) c.userData.lineMat.color.set(drag ? YELLOW : on ? 0xffffff : CYAN);   // ボタンの上では白く光る
+      dot.userData.ring.material.color.set(drag ? YELLOW : 0xffffff);
     } else {
       dot.visible = false;
       c.userData.line.scale.z = 3;
+      if (!c.userData.held && !c.userData.scaler) c.userData.lineMat.color.set(CYAN);
     }
   });
   if (ids[0] !== hoverIds[0] || ids[1] !== hoverIds[1]){
@@ -433,6 +539,7 @@ renderer.setAnimationLoop((time, frame) => {
       c.userData.lineMat.color.set(A.findSnap(obj) ? GREEN : CYAN);
     }
   }
+  updateDrag();
   updatePanelHover();
   updateFade();
   updateHands();
