@@ -142,6 +142,7 @@ async function readPopFile(file, label){
 //   1枚目は正面。そこから右回りに、写真の幅に応じて均等に並べる
 //   入りきらないときは、写真どうしを重ねて詰める
 //   全身の写真は、床を認識していれば足を床にぴったり立たせる
+//   自分で大きさを変えた写真（userScale）は、その大きさのまま並べる
 // =====================================================================
 const EYE_FALLBACK = 1.5;   // まだVRに入っていないときの目の高さ（m）
 const GAP = 0.05;           // 写真どうしのすき間の目安（m）
@@ -173,6 +174,9 @@ A.personLayout = (M, gw, gh, w, h) => {
   return { s, top: localTop, bottom: localBottom, cx, width: (right - left + 1) / gw * w * s, fullBody };
 };
 
+// 並べるときの大きさ：自分で変えた大きさがあればそれ、なければ人の大きさ
+const sizeOf = m => m.userData.userScale || m.userData.layout.s;
+
 const tmpC = new THREE.Vector3(), tmpF = new THREE.Vector3();
 A.arrangeAround = () => {
   if (!photos.length) return;
@@ -188,29 +192,32 @@ A.arrangeAround = () => {
 
   // 1人ぶんの角度を、合計がちょうど360°になるように伸ばし縮みさせる
   //   少ないときは間をあけてぐるりと囲み、多いときは重なりながら一周に収める
-  const angles = photos.map(m => (m.userData.layout.width + GAP) / RADIUS);
+  const angles = photos.map(m => {
+    const L = m.userData.layout;
+    return (L.width / L.s * sizeOf(m) + GAP) / RADIUS;
+  });
   const total = angles.reduce((a, b) => a + b, 0);
   const k = SPAN / total;
   let acc = 0;
   photos.forEach((m, i) => {
-    const L = m.userData.layout;
+    const L = m.userData.layout, s = sizeOf(m);
     // 1枚目の真ん中が正面（a = 0）。そこから右回りに進む
     const a = -(acc + angles[i] * k / 2 - angles[0] * k / 2);
     acc += angles[i] * k;
     const dx = tmpF.x * Math.cos(a) + tmpF.z * Math.sin(a);
     const dz = -tmpF.x * Math.sin(a) + tmpF.z * Math.cos(a);
-    m.scale.setScalar(L.s);
+    m.scale.setScalar(s);
     let y;
     if (inXR && L.fullBody && A.floorY !== null){
-      y = A.floorY - L.s * L.bottom;          // 足を床にぴったり
+      y = A.floorY - s * L.bottom;            // 足を床にぴったり
     } else {
-      y = eyeY + 0.15 - L.s * L.top;          // 頭のてっぺんが目の高さより少し上
+      y = eyeY + 0.15 - s * L.top;            // 頭のてっぺんが目の高さより少し上
     }
     // 重なったときにちらつかないよう、1枚ごとにほんの少し前後をずらす
     const r = RADIUS + (i % 2) * 0.03;
     m.position.set(tmpC.x + dx * r, y, tmpC.z + dz * r);
     m.lookAt(tmpC.x, y, tmpC.z);
-    m.translateX(-L.s * L.cx);   // 人が写真の真ん中にいなくても、自分の方を向くように
+    m.translateX(-s * L.cx);     // 人が写真の真ん中にいなくても、自分の方を向くように
   });
   A.autoArranged = true;
   status.textContent = `${photos.length} 枚で自分の周りを取り囲みました。`;
