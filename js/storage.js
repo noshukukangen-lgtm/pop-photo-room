@@ -1,6 +1,8 @@
 // storage.js — 写真と置いた場所を、このブラウザの中（IndexedDB）に保存して次回復元する
 //   写真はネットには上がりません。位置は Quest の「アンカー（部屋の目印）」からの相対位置で保存するので、
 //   次にVRに入ったとき、部屋の同じ場所に戻ります。
+//   自分で変えた大きさ（userScale）は、部屋の目印とは関係なく、別にすぐ保存する。
+//   並べ直し（新しい写真を足したとき・VRに入ったとき・「取り囲む」）でも、その大きさのまま並べる
 import * as THREE from 'three';
 
 const A = window.APP;
@@ -87,13 +89,14 @@ async function getAnchor(session, frame, ref){
   } catch (e) { A.note('部屋の目印を作れませんでした：' + (e.message || e)); }
 }
 
-// 保存してあった「目印からの位置」に写真を置く
+// 保存してあった「目印からの位置」に写真を置く。大きさは、自分で変えた大きさがあればそちらを使う
 function placeFromSaved(){
   const M = new THREE.Matrix4();
   for (const m of [...photos, ...(A.people || [])]){
     if (!m.userData.rel) continue;
     M.fromArray(m.userData.rel).premultiply(Ma);
     M.decompose(m.position, m.quaternion, m.scale);
+    if (m.userData.userScale) m.scale.setScalar(m.userData.userScale);
     m.updateMatrixWorld(true);
   }
 }
@@ -111,7 +114,10 @@ A.buildPhotoMesh = d => {
     m.userData.id = d.saved.id;
     m.userData.rel = d.saved.rel;
     m.userData.pinned = !!d.saved.pinned;
+    m.userData.userScale = d.saved.userScale || null;
+    m.userData.savedUserScale = d.saved.userScale || 0;
     if (d.saved.rel) new THREE.Matrix4().fromArray(d.saved.rel).decompose(m.position, m.quaternion, m.scale);
+    if (m.userData.userScale) m.scale.setScalar(m.userData.userScale);
     A.setCut(m, !!d.saved.cut);
     m.userData.saveKey = keyOf(m);
     A.releaseTexImages(m);   // もう保存してあるので、元の大きな画像はすぐ手放す
@@ -132,14 +138,36 @@ async function saveNew(m){
     width: photoCv.width, height: photoCv.height,
     G: u.G, M: u.M, gw: u.gw, gh: u.gh,
     heads: u.headsColab ? u.heads : null,      // Colabで見つけた顔の範囲（横顔も分かる）
-    cut: !!u.cut, pinned: !!u.pinned, rel: relOf(m), time: Date.now(),
+    cut: !!u.cut, pinned: !!u.pinned, rel: relOf(m), userScale: u.userScale || null, time: Date.now(),
   };
   await dbPut(rec);
-  u.rel = rec.rel; u.saveKey = keyOf(m);
+  u.rel = rec.rel; u.saveKey = keyOf(m); u.savedUserScale = rec.userScale || 0;
   A.releaseTexImages(m);     // 保存できたら、元の大きな画像を手放してメモリを空ける
 }
 
-// ---------- 動かした・消したら保存（2秒ごとに確認） ----------
+// ---------- 自分で大きさを変えたことを覚える ----------
+//   つかんだ時と離した時で大きさが違えば「自分で変えた大きさ」にする（両手で広げる・スティックの微調整のどちらも）
+const grabbed = [null, null];
+[0, 1].forEach(i => {
+  const c = renderer.xr.getController(i);
+  // つかむ処理（xr.js）のあとに呼ばれる
+  c.addEventListener('selectstart', () => {
+    const obj = c.userData.held || (A.twoHand && A.twoHand.obj) || null;
+    grabbed[i] = obj ? { obj, s0: obj.scale.x } : null;
+  });
+  // 離す処理（xr.js）のあとに呼ばれる。離したらすぐ保存する（2秒待たない）
+  c.addEventListener('selectend', () => {
+    const g = grabbed[i];
+    grabbed[i] = null;
+    if (g && Math.abs(g.obj.scale.x - g.s0) > 1e-4 * g.s0){
+      g.obj.userData.userScale = g.obj.scale.x;
+      if (A.onUserScale) A.onUserScale(g.obj);
+    }
+    if (g) setTimeout(saveChanges, 0);
+  });
+});
+
+// ---------- 動かした・消したら保存（2秒ごと＋離したとき・VRを出たとき・画面が隠れるとき） ----------
 // こっちを向いて回っている分は保存せず、「置いた向き」（baseQ）で保存する
 function poseOf(m){
   return new THREE.Matrix4().compose(m.position, m.userData.baseQ || m.quaternion, m.scale);
@@ -152,26 +180,47 @@ const keyOf = m => poseOf(m).elements.map(v => v.toFixed(3)).join(',') +
   (m.userData.cut ? 'c' : '') + (m.userData.pinned ? 'p' : '');
 
 const known = new Set();
-setInterval(async () => {
+let saving = false, again = false;
+async function saveChanges(){
   if (restoring) return;
-  const canSave = !renderer.xr.isPresenting || anchorReady || !localStorage.getItem(ANCHOR_KEY);
-  for (const m of photos){
-    const u = m.userData;
-    if (!u.id || m.parent !== A.scene) continue;   // つかんでいる間は保存しない
-    const k = keyOf(m);
-    if (!canSave || k === u.saveKey) continue;
-    u.saveKey = k;
-    const rec = await dbGet(u.id);
-    if (!rec) continue;
-    rec.rel = relOf(m); rec.cut = !!u.cut; rec.pinned = !!u.pinned;
-    u.rel = rec.rel;
-    await dbPut(rec);
-  }
-  // 消した写真は保存からも消す
-  const ids = new Set(photos.map(m => m.userData.id));
-  for (const id of known) if (!ids.has(id)){ known.delete(id); dbDel(id); }
-  ids.forEach(id => id && known.add(id));
-}, 2000);
+  if (saving){ again = true; return; }
+  saving = true;
+  try {
+    do {
+      again = false;
+      const canSave = A.canSaveRel();
+      for (const m of [...photos]){
+        const u = m.userData;
+        if (!u.id || m.parent !== A.scene) continue;   // つかんでいる間は保存しない
+        const k = keyOf(m);
+        const relDue = canSave && k !== u.saveKey;
+        // 大きさは部屋の目印と関係ないので、目印の準備ができていなくても保存する
+        const scaleDue = (u.userScale || 0) !== (u.savedUserScale || 0);
+        if (!relDue && !scaleDue) continue;
+        const rec = await dbGet(u.id);
+        if (!rec) continue;
+        if (relDue){
+          rec.rel = relOf(m); rec.cut = !!u.cut; rec.pinned = !!u.pinned;
+          u.rel = rec.rel; u.saveKey = k;
+        }
+        rec.userScale = u.userScale || null;
+        u.savedUserScale = u.userScale || 0;
+        await dbPut(rec);
+      }
+      // 消した写真は保存からも消す
+      const ids = new Set(photos.map(m => m.userData.id));
+      for (const id of known) if (!ids.has(id)){ known.delete(id); dbDel(id); }
+      ids.forEach(id => id && known.add(id));
+    } while (again);
+  } catch (e) {
+    A.note('置いた場所の保存に失敗：' + (e.message || e));
+  } finally { saving = false; }
+}
+A.saveNow = saveChanges;
+setInterval(saveChanges, 2000);
+renderer.xr.addEventListener('sessionend', () => saveChanges());
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveChanges(); });
+addEventListener('pagehide', () => saveChanges());
 
 // ---------- ページを開いたら、保存してある写真を復元 ----------
 (async () => {
