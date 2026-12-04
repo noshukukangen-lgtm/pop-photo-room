@@ -9,6 +9,7 @@
 //   ・「〜_3d.mp4」（ループ動画・AI動画）は、上 2/3 が映像、下 1/3 の左 2/3 が切り抜き、右 1/3 の上が奥行き・下がふくらみ。
 //     再生中のコマの奥行きで毎コマ形を作り直すので、全部のコマで立体になる
 //   ・読み込んだ動画は「動画ライブラリ」に残る。VRの中のパネルから、出す・しまう・ライブラリから消すができる（library.js）
+//   ・自分で変えた大きさは動画ごとに覚えておき、しまって出し直しても同じ大きさで出す
 import * as THREE from 'three';
 
 const A = window.APP;
@@ -39,6 +40,17 @@ const vAll = () => tx('readonly', s => s.getAll());
 const MAP_KEY = 'popPhotoVidMap';
 const readMap = () => { try { return JSON.parse(localStorage.getItem(MAP_KEY) || '{}'); } catch (e) { return {}; } };
 const writeMap = mp => { try { localStorage.setItem(MAP_KEY, JSON.stringify(mp)); } catch (e) {} };
+
+// ライブラリの動画ごとに、自分で変えた大きさを覚えておく（しまって出し直しても同じ大きさで出すため）
+const SCALE_KEY = 'popPhotoVidScale';
+const readScales = () => { try { return JSON.parse(localStorage.getItem(SCALE_KEY) || '{}'); } catch (e) { return {}; } };
+const writeScales = sc => { try { localStorage.setItem(SCALE_KEY, JSON.stringify(sc)); } catch (e) {} };
+// 自分で大きさを変えたとき（storage.js から呼ばれる）
+A.onUserScale = m => {
+  const id = m.userData.libId;
+  if (!id || !m.userData.userScale) return;
+  const sc = readScales(); sc[id] = m.userData.userScale; writeScales(sc);
+};
 
 // ---------- 動画要素を作る ----------
 function makeVideo(blob){
@@ -205,9 +217,15 @@ let placeNext = false, skipArrange = false;
 const origArrange = A.arrangeAround;
 A.arrangeAround = (...args) => { if (!skipArrange) origArrange(...args); };
 const cPos = new THREE.Vector3(), cDir = new THREE.Vector3();
-function placeInFront(m){
+function placeInFront(m, libId){
   const L = m.userData.layout, inXR = renderer.xr.isPresenting;
   const back = !inXR && A.vrReturnPose;      // VRを出て動画を選んでいる間は、出る直前に見ていた正面に置く
+  // 前にこの動画の大きさを自分で変えていたら、その大きさで出す
+  if (libId && !m.userData.userScale){
+    const saved = readScales()[libId];
+    if (saved > 0) m.userData.userScale = saved;
+  }
+  const s = m.userData.userScale || L.s;
   A.camera.getWorldPosition(cPos);
   A.camera.getWorldDirection(cDir);
   if (back){ cPos.copy(back.pos); cDir.copy(back.dir); }
@@ -216,11 +234,11 @@ function placeInFront(m){
   cDir.y = 0;
   if (cDir.lengthSq() < 1e-4) cDir.set(0, 0, -1);
   cDir.normalize();
-  m.scale.setScalar(L.s);
-  const y = ((inXR || back) && L.fullBody && A.floorY !== null) ? A.floorY - L.s * L.bottom : eyeY + 0.15 - L.s * L.top;
+  m.scale.setScalar(s);
+  const y = ((inXR || back) && L.fullBody && A.floorY !== null) ? A.floorY - s * L.bottom : eyeY + 0.15 - s * L.top;
   m.position.set(cPos.x + cDir.x * 1.2, y, cPos.z + cDir.z * 1.2);
   m.lookAt(cPos.x, y, cPos.z);
-  m.translateX(-L.s * L.cx);
+  m.translateX(-s * L.cx);
   m.updateMatrixWorld(true);
 }
 
@@ -234,10 +252,10 @@ A.buildPhotoMesh = d => {
   if (!m) return;
   if (front){
     A.autoArranged = false;
-    placeInFront(m);
+    placeInFront(m, d.libId);
     // 顔に合わせた大きさが少しあとで決まるので、まだ動かしていなければ置き直す
     const p0 = m.position.clone();
-    setTimeout(() => { if (photos.includes(m) && m.parent === A.scene && m.position.distanceTo(p0) < 1e-4) placeInFront(m); }, 1500);
+    setTimeout(() => { if (photos.includes(m) && m.parent === A.scene && m.position.distanceTo(p0) < 1e-4) placeInFront(m, d.libId); }, 1500);
   }
   if (d.videoEl){
     if (d.dv) use3D(m, d.videoEl); else useVideo(m, d.videoEl);
@@ -350,6 +368,7 @@ A.videoLib = {
     const mp = readMap();
     for (const k of Object.keys(mp)) if (mp[k] === id) delete mp[k];
     writeMap(mp);
+    const sc = readScales(); delete sc[id]; writeScales(sc);
     await vDel(id);
   },
 };
