@@ -37,6 +37,8 @@ const PARAMS = A.PARAMS = [
     fmt:v => v <= 0 ? 'なし' : Math.round(v*100) + '%' },
   { key:'follow',   label:'こっちを向く',      min:0,    max:1,    step:0.1,  def:1,
     fmt:v => v <= 0 ? 'なし' : Math.round(v*100) + '%' },
+  { key:'idle',     label:'呼吸・ゆらゆら',    min:0,    max:2,    step:0.25, def:1,
+    fmt:v => v <= 0 ? '止める' : Math.round(v*100) + '%' },
   { key:'fade',     label:'斜めで薄く消す',    min:20,   max:90,   step:5,    def:60,
     fmt:v => v >= 90 ? 'なし' : v + '°〜' },
   { key:'handHole', label:'手の透明・厚み',    min:0,    max:0.3,  step:0.02, def:0.12,
