@@ -117,6 +117,8 @@ A.buildPhotoMesh = d => {
     m.userData.userScale = d.saved.userScale || null;
     m.userData.savedUserScale = d.saved.userScale || 0;
     if (d.saved.rel) new THREE.Matrix4().fromArray(d.saved.rel).decompose(m.position, m.quaternion, m.scale);
+    // 前の版で保存した写真は「自分で変えた大きさ」の記録がないので、保存されていた大きさをそのまま使い続ける
+    if (!m.userData.userScale && d.saved.rel) m.userData.userScale = m.scale.x;
     if (m.userData.userScale) m.scale.setScalar(m.userData.userScale);
     A.setCut(m, !!d.saved.cut);
     m.userData.saveKey = keyOf(m);
