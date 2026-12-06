@@ -14,6 +14,10 @@
 //   ・Quest の距離の画像は「奥行き（0〜1）」の画像。読み取りの設定をしないと 0 しか返らないので、受け取るたびに設定する
 //   ・奥行きの比較を切ると奥行きの書き込みまで止まる（WebGL の決まり）ので、「常に通す」で書き込む
 //   ・VRに入った最初の1フレームは「くっきり」で描いて、距離の画像の形式が読めるかを確かめてから「なめらか」にする
+//   ・距離の画像は「10cmより近い所は測らない」決まりだが、画面の描き方（目から1cmより近い所を切る）はそのままにする。
+//     距離の画像の決まりと画面の決まりは、別々の値で換算する（顔を写真に近づけても消えないように）
+//   ・「自分の体の周りを透明」の筒は、顔の前までは届かないようにする（顔を写真に近づけて見られるように）。
+//     「顔の前も透明」を ON にすると前と同じ
 import * as THREE from 'three';
 
 const A = window.APP;
@@ -50,9 +54,9 @@ void main(){
   gl_Position = vec4(position.xy, 0.0, 1.0);
 }`;
 const COMMON = `
-uniform float depthWidth, depthHeight, uNear, uFar, uBias, uDebug, uRawToM, uWrite;
-float toLin(float d){ return uNear * uFar / (uFar - d * (uFar - uNear)); }
-float toDepth(float z){ return (uFar - uNear * uFar / z) / (uFar - uNear); }
+uniform float depthWidth, depthHeight, uNear, uFar, uCamNear, uCamFar, uBias, uDebug, uRawToM;
+float toLin(float d){ return uNear * uFar / (uFar - d * (uFar - uNear)); }                 // 距離の画像の値 → m
+float toDepth(float z){ return (uCamFar - uCamNear * uCamFar / z) / (uCamFar - uCamNear); } // m → 画面の奥行き
 vec3 distColor(float m){   // 近い：赤 → 1.5m：黄緑 → 遠い：青
   return clamp(vec3(1.6 - m, 1.0 - abs(m - 1.5) * 0.8, m / 3.0 - 0.2), 0.0, 1.0);
 }
@@ -63,7 +67,7 @@ void put(float m, bool ok){
     return;
   }
   // 壁に貼った写真が壁にちらついて隠れないよう、現実の物を少しだけ奥にずらす（ゆとり）
-  gl_FragDepth = uWrite > 0.5 ? clamp(toDepth(m + uBias), 0.0, 1.0) : 1.0;
+  gl_FragDepth = clamp(toDepth(m + uBias), 0.0, 1.0);
   gl_FragColor = vec4(distColor(m), uDebug * 0.45);
 }
 vec3 coordOf(){
@@ -93,8 +97,9 @@ const depthTexture = new THREE.Texture();
 const uniforms = {
   depthTex: { value: depthTexture },
   depthWidth: { value: 1 }, depthHeight: { value: 1 },
-  uNear: { value: 0.1 }, uFar: { value: 1000 }, uBias: { value: 0.06 },
-  uDebug: { value: 0 }, uRawToM: { value: 0.001 }, uWrite: { value: 1 },
+  uNear: { value: 0.1 }, uFar: { value: 1000 },
+  uCamNear: { value: camera.near }, uCamFar: { value: camera.far },
+  uBias: { value: 0.06 }, uDebug: { value: 0 }, uRawToM: { value: 0.001 },
 };
 const makeMat = frag => new THREE.ShaderMaterial({
   vertexShader: VERT, fragmentShader: frag, uniforms,
@@ -118,14 +123,16 @@ const occU = {
   occW: { value: 1 }, occH: { value: 1 },
   occSize: { value: new THREE.Vector2(1, 1) },
   occNear: { value: 0.1 }, occFar: { value: 1000 },
+  occCamNear: { value: camera.near }, occCamFar: { value: camera.far },
   occBias: { value: 0.06 }, occSoft: { value: SOFT },
 };
 const OCC_FN = `
 precision highp sampler2DArray;
 uniform sampler2DArray occTex;
-uniform float occOn, occW, occH, occNear, occFar, occBias, occSoft;
+uniform float occOn, occW, occH, occNear, occFar, occCamNear, occCamFar, occBias, occSoft;
 uniform vec2 occSize;
-float occLin(float d){ return occNear * occFar / (occFar - d * (occFar - occNear)); }
+float occLin(float d){ return occNear * occFar / (occFar - d * (occFar - occNear)); }               // 距離の画像の値 → m
+float occCamLin(float d){ return occCamNear * occCamFar / (occCamFar - d * (occCamFar - occCamNear)); } // 画面の奥行き → m
 // 距離の画像の1点：その点の現実の物が、写真より奥なら 1（見える）、手前なら 0（隠す）
 float occTap(ivec2 p, int layer, float zp){
   p = clamp(p, ivec2(0), ivec2(occSize) - 1);
@@ -138,7 +145,7 @@ float occVis(){
   vec2 c = vec2(gl_FragCoord.x / occW, gl_FragCoord.y / occH);
   int layer = 0;
   if (c.x >= 1.0){ c.x -= 1.0; layer = 1; }
-  float zp = occLin(gl_FragCoord.z);                   // この写真の点までの距離
+  float zp = occCamLin(gl_FragCoord.z);                // この写真の点までの距離
   vec2 p = c * occSize - 0.5;
   vec2 f = fract(p);
   ivec2 i0 = ivec2(floor(p));
@@ -191,7 +198,17 @@ function prepTexture(t){
   gl.bindTexture(gl.TEXTURE_2D_ARRAY, prev);
 }
 
+// 「自分の体の周りを透明」の筒を、顔の前まで届かないように下げる（xr.js が毎フレーム決めた位置を直す）
+//   筒のてっぺんは丸く「半径」の分だけ上にふくらむので、その分も下げて、あごの下で止まるようにする
+function lowerBodyHole(){
+  if (!renderer.xr.isPresenting || settings.bodyFace === 'on') return;
+  const b = A.handU && A.handU.uBody && A.handU.uBody.value;
+  if (!b || b.x > 9000) return;                    // 使っていない（遠くに置いてある）
+  b.y -= 0.12 + 0.12 + (settings.bodyHole || 0);   // 目の上12cm → 目の下12cm（あご）から、さらに半径の分
+}
+
 function update(){
+  lowerBodyHole();
   // 1つ前のフレームで読み方が合わなかった（整数の画像だった）ら、整数用の読み方に切り替える
   if (checkErr === 1){
     checkErr = 2;
@@ -234,14 +251,9 @@ function update(){
   prepTexture(info.texture);
   renderer.properties.get(depthTexture).__webglTexture = info.texture;
 
-  // 距離の画像と同じ「近い所・遠い所」の決まりで描く（遠い所が無限のときは 1000m。見た目の違いはない）
+  // 距離の画像の「近い所・遠い所」の決まり（遠い所が無限のときは 1000m。見た目の違いはない）
   const near = info.depthNear > 0 ? info.depthNear : 0.1;
   const far = isFinite(info.depthFar) && info.depthFar > near ? info.depthFar : 1000;
-  if (Math.abs(camera.near - near) > 1e-6 || Math.abs(camera.far - far) > 1e-3){
-    camera.near = near;
-    camera.far = far;
-    camera.updateProjectionMatrix();
-  }
   const bias = settings.occBias ?? 0.06;
   const vp = renderer.xr.getCamera().cameras[0];
   const vw = vp && vp.viewport ? vp.viewport.z : 1, vh = vp && vp.viewport ? vp.viewport.w : 1;
@@ -254,15 +266,17 @@ function update(){
     occU.occW.value = vw; occU.occH.value = vh;
     occU.occSize.value.set(info.width || 320, info.height || 320);
     occU.occNear.value = near; occU.occFar.value = far;
+    occU.occCamNear.value = camera.near; occU.occCamFar.value = camera.far;
     occU.occBias.value = bias; occU.occSoft.value = SOFT;
   }
   // くっきり・確認表示：見えない板で奥行きを書き込む
   if (!soft){
     uniforms.uNear.value = near;
     uniforms.uFar.value = far;
+    uniforms.uCamNear.value = camera.near;
+    uniforms.uCamFar.value = camera.far;
     uniforms.uBias.value = bias;
     uniforms.uDebug.value = debug ? 1 : 0;
-    uniforms.uWrite.value = 1;
     uniforms.uRawToM.value = info.rawValueToMeters > 0 ? info.rawValueToMeters : 0.001;
     for (const m of [matF, matU]){
       if (m.colorWrite !== debug){ m.colorWrite = debug; m.needsUpdate = true; }
@@ -278,9 +292,9 @@ function update(){
 const origRender = renderer.render.bind(renderer);
 renderer.render = (s, cam) => { update(); origRender(s, cam); };
 
-// VRを出たら、近い所・遠い所の決まりを元に戻す
+// 前の版で変えてしまった「近い所・遠い所」の決まりを、元（1cm〜50m）に戻しておく
+camera.near = 0.01; camera.far = 50; camera.updateProjectionMatrix();
 renderer.xr.addEventListener('sessionend', () => {
   depthOn = false;
   occU.occOn.value = 0;
-  camera.near = 0.01; camera.far = 50; camera.updateProjectionMatrix();
 });
