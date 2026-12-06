@@ -14,6 +14,10 @@
 //     そのため three.js には「距離の測定はない」と見せておき、ここで描く
 //   ・Quest の距離の画像は「奥行き（0〜1）」の画像。読み取りの設定をしないと 0 しか返らないので、受け取るたびに設定する
 //   ・奥行きの比較を切ると奥行きの書き込みまで止まる（WebGL の決まり）ので、「常に通す」で書き込む
+//   ・three.js は「この画像はもう付けてある」と覚えていて、同じ画像なら付け直さない。ところが Quest のブラウザが
+//     フレームの合間に付け替えるので、付いていない（中身 0 の）画像を読んでしまい、全部「読めない」（紫）になっていた。
+//     手のひらのボタンを描くと three.js の覚えが変わって付け直されるので、そのときだけ効いていた。
+//     そのため毎フレーム、three.js の覚えを空にして必ず付け直させる
 //   ・距離の画像は、目とは別の「距離カメラ」から撮られている可能性がある。そのため「なめらか」では、
 //     写真の点の3D位置を距離カメラの向き・視野（projectionMatrix・transform）で写して読む。
 //     どちらが合っているか実機で比べられるように、画面の位置のまま読む「なめらか（画面）」も残す
@@ -215,6 +219,13 @@ function prepTexture(t){
   gl.bindTexture(gl.TEXTURE_2D_ARRAY, prev);
 }
 
+// three.js の「どの画像を付けてあるか」の覚えを空にする（次に描くとき、必ず付け直させる）
+const MAX_UNITS = renderer.capabilities.maxTextures || 16;
+function forgetTextureBindings(){
+  const st = renderer.state;
+  for (let u = 0; u < MAX_UNITS; u++) st.bindTexture(gl.TEXTURE_2D_ARRAY, null, gl.TEXTURE0 + u);
+}
+
 // 「自分の体の周りを透明」の筒を、顔の前まで届かないように下げる（xr.js が毎フレーム決めた位置を直す）
 //   筒のてっぺんは丸く「半径」の分だけ上にふくらむので、その分も下げて、あごの下で止まるようにする
 function lowerBodyHole(){
@@ -279,6 +290,7 @@ function update(){
 
   prepTexture(info.texture);
   renderer.properties.get(depthTexture).__webglTexture = info.texture;
+  forgetTextureBindings();   // 必ず付け直させる（付いていない画像を読んで「紫一色」になるのを防ぐ）
 
   // 距離の画像の「近い所・遠い所」の決まり（遠い所が無限のときは 1000m。見た目の違いはない）
   const near = info.depthNear > 0 ? info.depthNear : 0.1;
