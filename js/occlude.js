@@ -3,8 +3,8 @@
 //   （自分の体・足・家族・ペット・家具など）の所では、写真を描かないようにする。
 //   手は距離の測定が粗いので、手の形のくり抜き（handcut.js）と組み合わせて使う。
 //   調整パネル「手・表示」の「現実の物で隠す」：
-//     なめらか（おすすめ）：写真を描くときに、距離の画像の4点を混ぜて、縁をやわらかく透かす（ギザギザが目立たない）
-//     くっきり：距離を奥行きとして書き込んで、写真をばっさり切る（縁が粗い 320×320 のギザギザになる）
+//     なめらか（おすすめ）：写真の1点ごとに、距離カメラから見た位置を計算して距離の画像を読み、縁をやわらかく透かす
+//     くっきり：距離を奥行きとして書き込んで、写真をばっさり切る（画面の位置でそのまま読むので、少しずれる）
 //     確認表示：距離を色で重ねて見せる（近い：赤 → 遠い：青、読めない所：紫）
 //     OFF
 //
@@ -13,11 +13,11 @@
 //     そのため three.js には「距離の測定はない」と見せておき、ここで描く
 //   ・Quest の距離の画像は「奥行き（0〜1）」の画像。読み取りの設定をしないと 0 しか返らないので、受け取るたびに設定する
 //   ・奥行きの比較を切ると奥行きの書き込みまで止まる（WebGL の決まり）ので、「常に通す」で書き込む
-//   ・VRに入った最初の1フレームは「くっきり」で描いて、距離の画像の形式が読めるかを確かめてから「なめらか」にする
-//   ・距離の画像は「10cmより近い所は測らない」決まりだが、画面の描き方（目から1cmより近い所を切る）はそのままにする。
-//     距離の画像の決まりと画面の決まりは、別々の値で換算する（顔を写真に近づけても消えないように）
-//   ・「自分の体の周りを透明」の筒は、顔の前までは届かないようにする（顔を写真に近づけて見られるように）。
-//     「顔の前も透明」を ON にすると前と同じ
+//   ・距離の画像は、目とは別の「距離カメラ」から、目より広い視野で撮られている。画面の位置のまま読むと、
+//     物が真ん中寄りにずれて（腕の内側だけ抜けて外側が抜けない）しまう。
+//     そのため「なめらか」では、写真の点の3D位置を距離カメラの向き・視野（projectionMatrix・transform）で写して読む
+//   ・距離の画像は「10cmより近い所は測らない」決まりだが、画面の描き方（目から1cmより近い所を切る）はそのまま
+//   ・「自分の体の周りを透明」の筒は、顔の前までは届かないようにする（「顔の前も透明」ON で前と同じ）
 import * as THREE from 'three';
 
 const A = window.APP;
@@ -115,7 +115,8 @@ mesh.visible = false;
 scene.add(mesh);
 
 // =====================================================================
-// なめらか：写真を描くときに、その場所の現実の距離を4点で読んで混ぜ、手前に物があれば少しずつ透かす
+// なめらか：写真の1点ごとに、その点を距離カメラから見た位置で距離の画像を4点読んで混ぜ、
+//           手前に現実の物があれば少しずつ透かす
 // =====================================================================
 const occU = {
   occTex: { value: depthTexture },
@@ -125,12 +126,16 @@ const occU = {
   occNear: { value: 0.1 }, occFar: { value: 1000 },
   occCamNear: { value: camera.near }, occCamFar: { value: camera.far },
   occBias: { value: 0.06 }, occSoft: { value: SOFT },
+  occUseVP: { value: 0 },
+  occVP0: { value: new THREE.Matrix4() }, occVP1: { value: new THREE.Matrix4() },
+  occLayer0: { value: 0 }, occLayer1: { value: 1 },
 };
 const OCC_FN = `
 precision highp sampler2DArray;
 uniform sampler2DArray occTex;
-uniform float occOn, occW, occH, occNear, occFar, occCamNear, occCamFar, occBias, occSoft;
+uniform float occOn, occW, occH, occNear, occFar, occCamNear, occCamFar, occBias, occSoft, occUseVP, occLayer0, occLayer1;
 uniform vec2 occSize;
+uniform mat4 occVP0, occVP1;
 float occLin(float d){ return occNear * occFar / (occFar - d * (occFar - occNear)); }               // 距離の画像の値 → m
 float occCamLin(float d){ return occCamNear * occCamFar / (occCamFar - d * (occCamFar - occCamNear)); } // 画面の奥行き → m
 // 距離の画像の1点：その点の現実の物が、写真より奥なら 1（見える）、手前なら 0（隠す）
@@ -142,11 +147,23 @@ float occTap(ivec2 p, int layer, float zp){
 }
 float occVis(){
   if (occOn < 0.5) return 1.0;
-  vec2 c = vec2(gl_FragCoord.x / occW, gl_FragCoord.y / occH);
-  int layer = 0;
-  if (c.x >= 1.0){ c.x -= 1.0; layer = 1; }
-  float zp = occCamLin(gl_FragCoord.z);                // この写真の点までの距離
-  vec2 p = c * occSize - 0.5;
+  bool right = gl_FragCoord.x >= occW;                 // 右目の描画か
+  vec2 uv; float zp; int layer;
+  if (occUseVP > 0.5){
+    // 写真の点の3D位置を、距離カメラの向き・視野で写す
+    vec4 ds = (right ? occVP1 : occVP0) * vec4(vWorld, 1.0);
+    if (ds.w <= 0.0) return 1.0;                        // 距離カメラの後ろ
+    uv = ds.xy / ds.w * 0.5 + 0.5;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 1.0;   // 距離カメラの視野の外
+    zp = ds.w;                                          // 距離カメラから見た、この点までの距離（m）
+    layer = int(right ? occLayer1 : occLayer0);
+  } else {
+    uv = vec2(gl_FragCoord.x / occW, gl_FragCoord.y / occH);
+    if (right) uv.x -= 1.0;
+    zp = occCamLin(gl_FragCoord.z);
+    layer = right ? 1 : 0;
+  }
+  vec2 p = uv * occSize - 0.5;
   vec2 f = fract(p);
   ivec2 i0 = ivec2(floor(p));
   float a = occTap(i0, layer, zp), b = occTap(i0 + ivec2(1, 0), layer, zp);
@@ -207,6 +224,15 @@ function lowerBodyHole(){
   b.y -= 0.12 + 0.12 + (settings.bodyHole || 0);   // 目の上12cm → 目の下12cm（あご）から、さらに半径の分
 }
 
+// 距離カメラの「写し方」（視野 × 向きの逆）を作る。projectionMatrix・transform が無い機器では null
+const vpTmp = new THREE.Matrix4();
+function depthVP(info, out){
+  if (!info || !info.projectionMatrix || !info.transform) return null;
+  out.fromArray(info.projectionMatrix);
+  vpTmp.fromArray(info.transform.inverse.matrix);
+  return out.multiply(vpTmp);
+}
+
 function update(){
   lowerBodyHole();
   // 1つ前のフレームで読み方が合わなかった（整数の画像だった）ら、整数用の読み方に切り替える
@@ -237,12 +263,15 @@ function update(){
     try { ownBinding = ownBinding || new XRWebGLBinding(session, renderer.getContext()); } catch (e) { return; }
     binding = ownBinding;
   }
-  let info = null;
-  try { info = binding.getDepthInformation(pose.views[0]); }
-  catch (e) { tellOnce('err', '距離の画像を受け取れません：' + (e.message || e)); return; }
+  let info = null, info1 = null;
+  try {
+    info = binding.getDepthInformation(pose.views[0]);
+    if (pose.views[1]) info1 = binding.getDepthInformation(pose.views[1]);
+  } catch (e) { tellOnce('err', '距離の画像を受け取れません：' + (e.message || e)); return; }
   if (!info || !info.texture || info.isValid === false){ tellOnce('wait', '距離の画像を待っています…'); return; }
   tellOnce('info', `距離の画像：種類 ${info.textureType || '-'}・${info.width || '?'}×${info.height || '?'}` +
-                   `・近 ${info.depthNear}・遠 ${info.depthFar}・換算 ${info.rawValueToMeters}`);
+                   `・近 ${info.depthNear}・遠 ${info.depthFar}・換算 ${info.rawValueToMeters}` +
+                   `・距離カメラの向き ${info.projectionMatrix && info.transform ? 'あり' : 'なし'}`);
   if (info.textureType && info.textureType !== 'texture-array'){
     tellOnce('type', '現実の物で隠す：この距離の画像の種類（' + info.textureType + '）には未対応です');
     return;
@@ -268,6 +297,13 @@ function update(){
     occU.occNear.value = near; occU.occFar.value = far;
     occU.occCamNear.value = camera.near; occU.occCamFar.value = camera.far;
     occU.occBias.value = bias; occU.occSoft.value = SOFT;
+    // 距離カメラの向き・視野が分かれば、それで写す（分からなければ画面の位置のまま）
+    const m0 = depthVP(info, occU.occVP0.value);
+    const m1 = depthVP(info1 || info, occU.occVP1.value);
+    occU.occUseVP.value = m0 && m1 ? 1 : 0;
+    occU.occLayer0.value = Number.isInteger(info.imageIndex) ? info.imageIndex : 0;
+    occU.occLayer1.value = info1 && Number.isInteger(info1.imageIndex) ? info1.imageIndex : 1;
+    if (!(m0 && m1)) tellOnce('novp', '距離カメラの向きが分からないので、画面の位置のまま読みます（少しずれます）');
   }
   // くっきり・確認表示：見えない板で奥行きを書き込む
   if (!soft){
