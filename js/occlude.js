@@ -13,6 +13,7 @@
 //     そのため three.js には「距離の測定はない」と見せておき、ここで描く
 //   ・Quest の距離の画像は「奥行き（0〜1）」の画像。読み取りの設定をしないと 0 しか返らないので、受け取るたびに設定する
 //   ・奥行きの比較を切ると奥行きの書き込みまで止まる（WebGL の決まり）ので、「常に通す」で書き込む
+//   ・VRに入った最初の1フレームは「くっきり」で描いて、距離の画像の形式が読めるかを確かめてから「なめらか」にする
 import * as THREE from 'three';
 
 const A = window.APP;
@@ -245,8 +246,8 @@ function update(){
   const vp = renderer.xr.getCamera().cameras[0];
   const vw = vp && vp.viewport ? vp.viewport.z : 1, vh = vp && vp.viewport ? vp.viewport.w : 1;
 
-  // なめらか（整数の画像のときは使えないので、くっきりにする）
-  const soft = (mode === 'on') && mesh.material === matF;
+  // なめらか（形式を確かめ終わってから。整数の画像のときは使えないので、くっきりにする）
+  const soft = (mode === 'on') && mesh.material === matF && checkErr === 2;
   const debug = mode === 'debug';
   if (soft){
     occU.occOn.value = 1;
