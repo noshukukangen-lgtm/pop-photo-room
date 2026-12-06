@@ -4,6 +4,9 @@
 //   こうすると、写真の前を人が横切ったとき、その人が写真の手前に見える。
 //   手は距離の測定が粗いので、手の形のくり抜き（handcut.js）と組み合わせて使う。
 //   使えないブラウザ・機器では何もしない（今まで通り）。調整パネル「手・表示」の「現実の物で隠す」で ON・OFF
+//
+//   メモ：three.js（0.164）にも同じ仕組みがあるが、写真を描く前に画面がまっさらにされて効果が消えてしまう。
+//   そのため three.js には「距離の測定はない」と見せておき、ここで写真と同じ描画の中で書き込む
 import * as THREE from 'three';
 
 const A = window.APP;
@@ -20,7 +23,7 @@ if (navigator.xr && navigator.xr.requestSession){
       optionalFeatures: [...new Set([...(init.optionalFeatures || []), 'depth-sensing'])],
       depthSensing: {
         usagePreference: ['gpu-optimized'],
-        dataFormatPreference: ['luminance-alpha', 'float32', 'unsigned-short'],
+        dataFormatPreference: ['float32', 'unsigned-short', 'luminance-alpha'],
       },
     };
     try { return await orig(mode, withDepth); }
@@ -48,7 +51,7 @@ void main(){
   float d = c.x >= 1.0 ? texture(depthTex, vec3(c.x - 1.0, c.y, 1.0)).r
                        : texture(depthTex, vec3(c.x, c.y, 0.0)).r;
   // 測れなかった所・遠い所は、何も隠さない
-  if (d >= 0.9999){ gl_FragDepth = 1.0; return; }
+  if (d >= 0.9999 || d <= 0.0){ gl_FragDepth = 1.0; return; }
   // 壁に貼った写真が壁にちらついて隠れないよう、現実の物を少しだけ奥にずらす（ゆとり）
   gl_FragDepth = clamp(toDepth(toLin(d) + uBias), 0.0, 1.0);
 }`;
@@ -73,20 +76,29 @@ mesh.raycast = () => {};
 mesh.visible = false;
 scene.add(mesh);
 
-// ---------- 毎フレーム、距離の画像を受け取る ----------
-let told = false, ownBinding = null;
-renderer.xr.addEventListener('sessionstart', () => { told = false; ownBinding = null; });
-function tell(msg){ if (!told){ told = true; A.note(msg); } }
+// ---------- VRに入ったとき：距離の測定が使えるかを調べ、three.js には見せないようにする ----------
+let depthOn = false, told = {}, ownBinding = null;
+function tellOnce(key, msg){ if (!told[key]){ told[key] = true; A.note(msg); } }
+renderer.xr.addEventListener('sessionstart', () => {
+  told = {}; ownBinding = null;
+  const session = renderer.xr.getSession();
+  const feats = session && session.enabledFeatures ? [...session.enabledFeatures] : null;
+  depthOn = !!(feats && feats.includes('depth-sensing'));
+  A.note(`距離の測定：${depthOn ? '許可された' : feats ? '許可されなかった' : '確認できない'}` +
+         `（使い方 ${session.depthUsage || '-'}・形式 ${session.depthDataFormat || '-'}）`);
+  if (depthOn){
+    try {
+      Object.defineProperty(session, 'enabledFeatures', { value: feats.filter(f => f !== 'depth-sensing'), configurable: true });
+    } catch (e) { A.note('three.js の距離の処理を止められませんでした：' + (e.message || e)); }
+  }
+});
 
 function update(){
   mesh.visible = false;
   if (!renderer.xr.isPresenting || settings.occlude === 'off') return;
-  // three.js 自身がやってくれる版なら、そちらに任せる
-  if (renderer.xr.hasDepthSensing && renderer.xr.hasDepthSensing()){ tell('現実の物で隠す：使えます'); return; }
+  if (!depthOn){ tellOnce('no', '現実の物で隠す：この機器・ブラウザでは使えません'); return; }
   const session = renderer.xr.getSession();
-  const feats = session && session.enabledFeatures;
-  if (!feats || !feats.includes('depth-sensing')){ tell('現実の物で隠す：この機器・ブラウザでは使えません'); return; }
-  if (session.depthUsage && session.depthUsage !== 'gpu-optimized'){ tell('現実の物で隠す：この形式（' + session.depthUsage + '）には未対応です'); return; }
+  if (session.depthUsage && session.depthUsage !== 'gpu-optimized'){ tellOnce('usage', '現実の物で隠す：この形式（' + session.depthUsage + '）には未対応です'); return; }
   const frame = renderer.xr.getFrame && renderer.xr.getFrame();
   const ref = renderer.xr.getReferenceSpace();
   if (!frame || !ref) return;
@@ -98,17 +110,23 @@ function update(){
     binding = ownBinding;
   }
   let info = null;
-  try { info = binding.getDepthInformation(pose.views[0]); } catch (e) { return; }
-  if (!info || !info.texture || info.isValid === false) return;
+  try { info = binding.getDepthInformation(pose.views[0]); }
+  catch (e) { tellOnce('err', '距離の画像を受け取れません：' + (e.message || e)); return; }
+  if (!info || !info.texture || info.isValid === false){ tellOnce('wait', '距離の画像を待っています…'); return; }
+  tellOnce('info', `距離の画像：種類 ${info.textureType || '-'}・${info.width || '?'}×${info.height || '?'}・近 ${info.depthNear}・遠 ${info.depthFar}`);
+  if (info.textureType && info.textureType !== 'texture-array'){
+    tellOnce('type', '現実の物で隠す：この距離の画像の種類（' + info.textureType + '）には未対応です');
+    return;
+  }
 
   // 受け取った距離の画像を、そのまま使う（Questの中で作られたものを借りるだけ）
   renderer.properties.get(depthTexture).__webglTexture = info.texture;
 
   // 距離の画像と同じ「近い所・遠い所」の決まりで描く（合わせないと奥行きがずれる）
   //   遠い所が無限のときは 1000m にする（違いは 0.01% 程度で、見た目には影響しない）
-  const near = info.depthNear || 0.1;
+  const near = info.depthNear > 0 ? info.depthNear : 0.1;
   const far = isFinite(info.depthFar) && info.depthFar > near ? info.depthFar : 1000;
-  if (info.depthNear && (Math.abs(camera.near - near) > 1e-6 || Math.abs(camera.far - far) > 1e-3)){
+  if (Math.abs(camera.near - near) > 1e-6 || Math.abs(camera.far - far) > 1e-3){
     camera.near = near;
     camera.far = far;
     camera.updateProjectionMatrix();
@@ -122,7 +140,7 @@ function update(){
     mat.uniforms.depthHeight.value = vp.viewport.w;
   }
   mesh.visible = true;
-  tell('現実の物で隠す：使えます');
+  tellOnce('ok', '現実の物で隠す：使えます');
 }
 
 const origRender = renderer.render.bind(renderer);
@@ -130,5 +148,6 @@ renderer.render = (s, cam) => { update(); origRender(s, cam); };
 
 // VRを出たら、近い所・遠い所の決まりを元に戻す
 renderer.xr.addEventListener('sessionend', () => {
+  depthOn = false;
   camera.near = 0.01; camera.far = 50; camera.updateProjectionMatrix();
 });
