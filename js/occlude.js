@@ -10,6 +10,8 @@
 //   ・Quest の距離の画像は「奥行き（0〜1）」の画像。読み取りの設定をしないと、読んでも 0 しか返らないので、
 //     受け取るたびに「そのまま読む」設定をする
 //   ・それでも読めない形式（整数の画像）だったときは、自動で整数用の読み方に切り替える
+//   ・奥行きの比較を切る（depthTest: false）と、奥行きの書き込みまで止まってしまう（WebGL の決まり）。
+//     そのため比較はするが「常に通す」（AlwaysDepth）にして、必ず書き込む
 import * as THREE from 'three';
 
 const A = window.APP;
@@ -93,7 +95,8 @@ const uniforms = {
 };
 const makeMat = frag => new THREE.ShaderMaterial({
   vertexShader: VERT, fragmentShader: frag, uniforms,
-  colorWrite: false, depthWrite: true, depthTest: false,
+  colorWrite: false, depthWrite: true,
+  depthTest: true, depthFunc: THREE.AlwaysDepth,   // 比較は「常に通す」：必ず奥行きを書き込む
 });
 const matF = makeMat(FRAG_F), matU = makeMat(FRAG_U);
 const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), matF);
