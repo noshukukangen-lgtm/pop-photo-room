@@ -105,11 +105,12 @@ function update(){
   renderer.properties.get(depthTexture).__webglTexture = info.texture;
 
   // 距離の画像と同じ「近い所・遠い所」の決まりで描く（合わせないと奥行きがずれる）
+  //   遠い所が無限のときは 1000m にする（違いは 0.01% 程度で、見た目には影響しない）
   const near = info.depthNear || 0.1;
   const far = isFinite(info.depthFar) && info.depthFar > near ? info.depthFar : 1000;
-  if (info.depthNear && (Math.abs(camera.near - near) > 1e-6 || Math.abs(camera.far - (info.depthFar || far)) > 1e-3)){
+  if (info.depthNear && (Math.abs(camera.near - near) > 1e-6 || Math.abs(camera.far - far) > 1e-3)){
     camera.near = near;
-    camera.far = info.depthFar || far;
+    camera.far = far;
     camera.updateProjectionMatrix();
   }
   mat.uniforms.uNear.value = near;
