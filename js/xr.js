@@ -5,20 +5,48 @@ const A = window.APP;
 const { PARAMS, settings, photos, scene, camera, renderer } = A;
 
 // =====================================================================
-// VRの中の調整パネル
+// 手から出る光線（レーザー）の ON・OFF
+//   OFF のときは光線を消し、光線で写真をつかむこともしない（うっかりつかまないように）。
+//   ただし、パネルが出ている間は押せるように光線を出す。手のひらのボタンか、パネルの「部屋」ページで切り替え
 // =====================================================================
-const PW = 1024, HEAD = 110, ROWH = 80;
-const panelRows = [
-  ...PARAMS.map(p => ({ type: p.options ? 'cycle' : 'num', p })),
-  { type:'library' },
-  { type:'cutall' },
-  { type:'arrange' },
-  { type:'clear' },
-  { type:'footer' },
+const LASER_KEY = 'popPhotoLaser';
+A.laserOn = (() => { try { return localStorage.getItem(LASER_KEY) !== 'off'; } catch (e) { return true; } })();
+A.setLaser = on => {
+  A.laserOn = !!on;
+  try { localStorage.setItem(LASER_KEY, A.laserOn ? 'on' : 'off'); } catch (e) {}
+  drawLaserBtn();
+  A.drawPanel();
+};
+
+// =====================================================================
+// VRの中の調整パネル（上のタブでページを切り替える）
+// =====================================================================
+const PW = 1024, HEAD = 110, TABH = 92, ROWH = 80;
+const PAGE_KEY = 'popPhotoPanelPage';
+const PAGES = [
+  { name:'部屋', rows:[{ type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'clear' }] },
+  { name:'写真', keys:['depth', 'relief', 'smooth', 'inflate', 'faceFit', 'tear', 'thresh', 'depthCut', 'back'] },
+  { name:'動画・動き', keys:['vidBright', 'vidGamma', 'vidSat', 'follow', 'idle'] },
+  { name:'手・表示', keys:['handHole', 'handWide', 'handLen', 'bodyHole', 'fade', 'snap'] },
 ];
+// どのページにも入っていない項目（あとで増えたもの）は、最後のページに入れる
+{
+  const listed = new Set(PAGES.flatMap(pg => pg.keys || []));
+  const last = PAGES[PAGES.length - 1];
+  for (const p of PARAMS) if (!listed.has(p.key)) last.keys.push(p.key);
+  for (const pg of PAGES) if (pg.keys){
+    pg.keys = pg.keys.filter(k => PARAMS.some(p => p.key === k));
+    pg.rows = pg.keys.map(k => { const p = PARAMS.find(q => q.key === k); return { type: p.options ? 'cycle' : 'num', p }; });
+  }
+}
+const MAXR = Math.max(...PAGES.map(pg => pg.rows.length));
+let page = 0;
+try { const v = parseInt(localStorage.getItem(PAGE_KEY), 10); if (v >= 0 && v < PAGES.length) page = v; } catch (e) {}
+const ROW0 = HEAD + TABH;                       // 1行目の上の位置
+const PH = ROW0 + (MAXR + 1) * ROWH + 24;       // いちばん行の多いページ＋一番下の行
 let clearArmed = 0;   // 「全部消す」の確認待ち（押した時刻）
 let hoverIds = [];    // 今コントローラーで指しているボタン（左右の手の分）
-const PH = HEAD + panelRows.length * ROWH + 24;
+
 const pc = document.createElement('canvas'); pc.width = PW; pc.height = PH;
 const ptex = new THREE.CanvasTexture(pc); ptex.colorSpace = THREE.SRGBColorSpace;
 const PANEL_W = 0.62;
@@ -30,8 +58,36 @@ panel.renderOrder = 999;
 panel.visible = false;
 scene.add(panel);
 
+function setPage(k){
+  page = k;
+  clearArmed = 0;
+  try { localStorage.setItem(PAGE_KEY, String(k)); } catch (e) {}
+  A.drawPanel();
+}
+// 今のページの行（最後の「初期値に戻す・閉じる」は、いつも一番下の同じ場所）
+function curRows(){
+  const rows = PAGES[page].rows.map((r, i) => ({ r, i }));
+  rows.push({ r: { type:'footer' }, i: MAXR });
+  return rows;
+}
+// このページの項目だけ初期値に戻す
+function resetKeys(keys){
+  for (const p of PARAMS) if (keys.includes(p.key)) settings[p.key] = p.def;
+  A.saveSettings(); A.syncHtml(); A.drawPanel();
+  A.geoDirty = true; A.applyLook();
+}
+
+function tabButtons(){
+  const n = PAGES.length, gap = 10, w = (PW - 48 - gap * (n - 1)) / n;
+  return PAGES.map((pg, k) => ({
+    id: 'tab-' + k, tab: true, on: k === page, text: pg.name,
+    x0: 24 + k * (w + gap), x1: 24 + k * (w + gap) + w, y0: HEAD + 6, y1: HEAD + TABH - 12,
+    act: () => setPage(k),
+  }));
+}
+
 function rowButtons(r, i){
-  const y = HEAD + i*ROWH, y0 = y + 10, y1 = y + ROWH - 10;
+  const y = ROW0 + i*ROWH, y0 = y + 10, y1 = y + ROWH - 10;
   let list;
   if (r.type === 'num') list = [
     { x0:660, x1:810, y0, y1, text:'−', act:() => A.setParam(r.p.key, settings[r.p.key] - r.p.step) },
@@ -46,6 +102,9 @@ function rowButtons(r, i){
     { x0:660, x1:1000, y0, y1, text: A.allCut ? 'ON' : 'OFF', act:() => {
       A.allCut = !A.allCut; photos.forEach(m => A.setCut(m, A.allCut)); A.drawPanel();
     }},
+  ];
+  else if (r.type === 'laser') list = [
+    { x0:660, x1:1000, y0, y1, text: A.laserOn ? 'ON' : 'OFF', act:() => A.setLaser(!A.laserOn) },
   ];
   else if (r.type === 'library') list = [
     { x0:660, x1:1000, y0, y1, text:'選ぶ・しまう', act:() => { if (A.openLibrary){ panel.visible = false; A.openLibrary(panel); } } },
@@ -63,12 +122,20 @@ function rowButtons(r, i){
       }},
     ];
   }
-  else list = [
-    { x0:30,  x1:500,  y0, y1, text:'初期値に戻す', act:() => A.resetParams() },
-    { x0:530, x1:1000, y0, y1, text:'閉じる', act:() => { panel.visible = false; } },
-  ];
+  else {
+    const pg = PAGES[page];
+    list = [
+      pg.keys
+        ? { x0:30, x1:500, y0, y1, text:'このページを初期値に', act:() => resetKeys(pg.keys) }
+        : { x0:30, x1:500, y0, y1, text:'調整を全部初期値に', act:() => A.resetParams() },
+      { x0:530, x1:1000, y0, y1, text:'閉じる', act:() => { panel.visible = false; } },
+    ];
+  }
   list.forEach((b, k) => b.id = i + '-' + k);
   return list;
+}
+function allButtons(){
+  return [...tabButtons(), ...curRows().flatMap(({ r, i }) => rowButtons(r, i))];
 }
 
 function rr(g, x, y, w, h, r){
@@ -97,15 +164,28 @@ A.drawPanel = () => {
   g.fillText(`認識した面：${A.planes.length}`, PW - 32, HEAD/2 + 4);
   A.drawGrabber(g, PW, HEAD, hoverIds.includes('drag'));
 
-  panelRows.forEach((r, i) => {
-    const cy = HEAD + i*ROWH + ROWH/2;
+  // タブ（ページの切り替え）
+  for (const b of tabButtons()){
+    const hot = hoverIds.includes(b.id);
+    g.fillStyle = b.on ? '#2f6fd6' : (hot ? '#3a4a66' : '#243044');
+    rr(g, b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, 18); g.fill();
+    if (hot){ g.strokeStyle = '#fff'; g.lineWidth = 6; rr(g, b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, 18); g.stroke(); }
+    g.fillStyle = b.on ? '#fff' : '#bcd'; g.textAlign = 'center'; g.font = 'bold 34px sans-serif';
+    g.fillText(b.text, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2 + 2);
+  }
+  // タブの下の区切り線
+  g.fillStyle = 'rgba(255,255,255,0.12)'; g.fillRect(24, ROW0 - 4, PW - 48, 2);
+
+  for (const { r, i } of curRows()){
+    const cy = ROW0 + i*ROWH + ROWH/2;
     const rowHover = hoverIds.some(id => id && id.startsWith(i + '-'));
-    if (rowHover){ g.fillStyle = 'rgba(80,140,255,0.15)'; rr(g, 16, HEAD + i*ROWH + 4, PW - 32, ROWH - 8, 16); g.fill(); }
+    if (rowHover){ g.fillStyle = 'rgba(80,140,255,0.15)'; rr(g, 16, ROW0 + i*ROWH + 4, PW - 32, ROWH - 8, 16); g.fill(); }
     g.textAlign = 'left'; g.fillStyle = '#eee'; g.font = '36px sans-serif';
     if (r.type === 'num' || r.type === 'cycle') g.fillText(r.p.label, 36, cy);
     if (r.type === 'cutall') g.fillText('切り抜き（全部）', 36, cy);
+    if (r.type === 'laser') g.fillText('手の光線', 36, cy);
     if (r.type === 'library') g.fillText('動画ライブラリ', 36, cy);
-    if (r.type === 'arrange') g.fillText('並べ直す（人の大きさ）', 36, cy);
+    if (r.type === 'arrange') g.fillText('並べ直す', 36, cy);
     if (r.type === 'clear') g.fillText(`写真（${photos.length} 枚）` + ((A.people || []).length ? `・人物 ${A.people.length}` : ''), 36, cy);
     if (r.type === 'num'){
       g.textAlign = 'right'; g.fillStyle = '#7cf'; g.font = 'bold 38px sans-serif';
@@ -120,7 +200,7 @@ A.drawPanel = () => {
       g.font = (b.text === '+' || b.text === '−') ? 'bold 52px sans-serif' : 'bold 34px sans-serif';
       g.fillText(b.text, (b.x0+b.x1)/2, (b.y0+b.y1)/2 + 2);
     }
-  });
+  }
   ptex.needsUpdate = true;
 };
 
@@ -171,10 +251,8 @@ function togglePanel(){
 
 function buttonAt(uv){
   const px = uv.x * PW, py = (1 - uv.y) * PH;
-  for (let i = 0; i < panelRows.length; i++){
-    for (const b of rowButtons(panelRows[i], i)){
-      if (px >= b.x0 && px <= b.x1 && py >= b.y0 && py <= b.y1) return b;
-    }
+  for (const b of allButtons()){
+    if (px >= b.x0 && px <= b.x1 && py >= b.y0 && py <= b.y1) return b;
   }
   return null;
 }
@@ -247,6 +325,9 @@ function makeBeam(){
   return { group, core };
 }
 
+// パネル（調整・動画ライブラリなど）がどれか出ているか
+const anyPanelOpen = () => panel.visible || A.uiPanels.some(p => p.mesh.visible);
+
 const controllers = [0,1].map(i => {
   const c = renderer.xr.getController(i);
   const { group: line, core: lineMat } = makeBeam();
@@ -274,6 +355,7 @@ const controllers = [0,1].map(i => {
         return;
       }
     }
+    if (!A.laserOn) return;                 // 光線が OFF のときは、写真をつかまない
     const hit = raycaster.intersectObjects([...photos, ...(A.people || [])], false)[0];
     if (!hit) return;
     A.autoArranged = false;
@@ -360,14 +442,19 @@ function updateDrag(){
 function updatePanelHover(){
   const ids = [], extra = [];
   const targets = [panel, ...A.uiPanels.map(p => p.mesh)].filter(o => o.visible);
+  const open = targets.length > 0;
   controllers.forEach((c, i) => {
     const dot = c.userData.dot;
+    ids[i] = null; extra[i] = null;
+    // 光線が OFF でも、パネルが出ている間・つかんでいる間は光線を出す
+    const show = A.laserOn || open || !!drags[i] || !!c.userData.held || !!c.userData.scaler;
+    c.userData.line.visible = show;
+    if (!show){ dot.visible = false; return; }
     let hit = null;
     if (targets.length && renderer.xr.isPresenting && !c.userData.held && !drags[i]){
       setRay(c);
       hit = raycaster.intersectObjects(targets, false)[0] || null;
     }
-    ids[i] = null; extra[i] = null;
     if (drags[i]){ dot.visible = false; return; }
     if (hit){
       hit.object.getWorldQuaternion(dot.quaternion);   // 輪をメニューの面に沿わせる
@@ -474,7 +561,7 @@ function joint(h, name){
   return j && j.visible ? j.position : null;
 }
 const handQ = new THREE.Quaternion();
-const hv = { a: new THREE.Vector3(), b: new THREE.Vector3(), n: new THREE.Vector3() };
+const hv = { a: new THREE.Vector3(), b: new THREE.Vector3(), n: new THREE.Vector3(), s: new THREE.Vector3() };
 const bodyCam = new THREE.Vector3(), bodyDir = new THREE.Vector3();
 function updateHands(){
   // 体の筒：目の位置から少し後ろ（頭の真ん中・背骨のあたり）を軸にして、頭の上12cmまで
@@ -508,9 +595,18 @@ function updateHands(){
   });
 }
 
-// ===== 素手でメニューを出す =====
-//   左手（なければ右手）の手のひらを顔に向けると、手のひらの上に歯車のボタンが出る。
-//   それをもう片方の手の人差し指で触ると、調整パネルが開く（もう一度触ると閉じる）
+// ===== 素手でメニューを出す・光線を切り替える =====
+//   左手（なければ右手）の手のひらを顔に向けると、手のひらの上に「歯車」と「光線」の2つのボタンが出る。
+//   もう片方の手の人差し指で触ると、歯車：調整パネルを開く／閉じる、光線：光線の ON・OFF
+function makePalmButton(cv){
+  const mat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthTest: false });
+  mat.map.colorSpace = THREE.SRGBColorSpace;
+  const b = new THREE.Mesh(new THREE.CircleGeometry(0.02, 32), mat);
+  b.renderOrder = 1003;
+  b.visible = false;
+  scene.add(b);
+  return b;
+}
 const gearCv = document.createElement('canvas'); gearCv.width = gearCv.height = 128;
 (() => {
   const g = gearCv.getContext('2d');
@@ -519,19 +615,36 @@ const gearCv = document.createElement('canvas'); gearCv.width = gearCv.height = 
   g.fillStyle = '#fff'; g.font = 'bold 72px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillText('⚙', 64, 68);
 })();
-const gearBtn = new THREE.Mesh(new THREE.CircleGeometry(0.02, 32),
-  new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(gearCv), transparent: true, depthTest: false }));
-gearBtn.material.map.colorSpace = THREE.SRGBColorSpace;
-gearBtn.renderOrder = 1003;
-gearBtn.visible = false;
-scene.add(gearBtn);
-const gearState = { armed: true, show: 0 };
+const gearBtn = makePalmButton(gearCv);
+
+// 光線ボタン：ON のときは水色の光線、OFF のときは灰色の光線に赤い斜線
+const laserCv = document.createElement('canvas'); laserCv.width = laserCv.height = 128;
+const laserBtn = makePalmButton(laserCv);
+function drawLaserBtn(){
+  const g = laserCv.getContext('2d'), on = A.laserOn;
+  g.clearRect(0, 0, 128, 128);
+  g.fillStyle = 'rgba(18,22,30,0.9)'; g.beginPath(); g.arc(64, 64, 60, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = on ? '#3f6' : '#888'; g.lineWidth = 6; g.stroke();
+  g.lineCap = 'round';
+  g.strokeStyle = on ? '#0ff' : '#777'; g.lineWidth = 10;
+  g.beginPath(); g.moveTo(36, 92); g.lineTo(92, 36); g.stroke();
+  g.fillStyle = on ? '#fff' : '#999'; g.beginPath(); g.arc(92, 36, 9, 0, Math.PI * 2); g.fill();
+  if (!on){
+    g.strokeStyle = '#f44'; g.lineWidth = 9;
+    g.beginPath(); g.moveTo(34, 34); g.lineTo(94, 94); g.stroke();
+  }
+  laserBtn.material.map.needsUpdate = true;
+}
+drawLaserBtn();
+
+const gearState = { armed: true };
 function toggleMenus(){
   if (A.uiPanels.some(p => p.mesh.visible)) A.uiPanels.forEach(p => p.close());   // ほかのパネルが出ていれば閉じる
   else togglePanel();
 }
 function updateHandMenu(){
   gearBtn.visible = false;
+  laserBtn.visible = false;
   if (!renderer.xr.isPresenting) return;
   // ボタンを出す手：左手を優先
   const order = [...hands].sort((a, b) => (b.userData.side === 'left') - (a.userData.side === 'left'));
@@ -551,16 +664,26 @@ function updateHandMenu(){
     gearBtn.position.copy(c).addScaledVector(hv.n, 0.06);
     gearBtn.lookAt(tmpP);
     gearBtn.visible = true;
-    // もう片方の手の人差し指の先で触る
+    // 光線ボタンは、歯車の親指側（人差し指の付け根の方）に並べる
+    hv.s.subVectors(ix, pk);
+    hv.s.addScaledVector(hv.n, -hv.s.dot(hv.n));
+    if (hv.s.lengthSq() < 1e-8) hv.s.set(1, 0, 0);
+    hv.s.normalize();
+    laserBtn.position.copy(gearBtn.position).addScaledVector(hv.s, 0.055);
+    laserBtn.lookAt(tmpP);
+    laserBtn.visible = true;
+    // もう片方の手の人差し指の先で触る（近い方のボタンが反応する）
     const other = hands.find(o => o !== h);
     const tip = other && joint(other, 'index-finger-tip');
-    const d = tip ? tip.distanceTo(gearBtn.position) : 9;
-    gearBtn.scale.setScalar(d < 0.06 ? 1.25 : 1);
-    if (d < 0.025 && gearState.armed){
-      gearState.armed = false;
-      toggleMenus();
+    const dG = tip ? tip.distanceTo(gearBtn.position) : 9;
+    const dL = tip ? tip.distanceTo(laserBtn.position) : 9;
+    gearBtn.scale.setScalar(dG < 0.06 && dG <= dL ? 1.25 : 1);
+    laserBtn.scale.setScalar(dL < 0.06 && dL < dG ? 1.25 : 1);
+    if (gearState.armed){
+      if (dG < 0.025 && dG <= dL){ gearState.armed = false; toggleMenus(); }
+      else if (dL < 0.025){ gearState.armed = false; A.setLaser(!A.laserOn); }
     }
-    if (d > 0.05) gearState.armed = true;
+    if (Math.min(dG, dL) > 0.05) gearState.armed = true;
     return;
   }
 }
