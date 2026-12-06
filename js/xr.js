@@ -284,7 +284,8 @@ function buzz(c, power = 0.6, ms = 60){
 
 // ===== 写真に直接触れてつかむ =====
 //   素手：親指と人差し指の先の真ん中（つまんだ所）、コントローラー：握っている所。
-//   そこから写真の面まで（表・裏どちらからでも）6cm 以内なら「触れている」とみなす
+//   そこから写真の面まで（表・裏どちらからでも）6cm 以内なら「触れている」とみなす。
+//   もう片方の手で持っている写真にも触れられる（両手で持って拡大縮小するため）
 const TOUCH = 0.06;
 const touchRay = new THREE.Raycaster(), touchN = new THREE.Vector3(), touchQ = new THREE.Quaternion(),
       touchP = new THREE.Vector3(), touchC = new THREE.Vector3();
@@ -300,7 +301,7 @@ function touchHit(p){
   let best = null, bd = TOUCH;
   touchRay.near = 0; touchRay.far = 0.4;
   for (const obj of [...photos, ...(A.people || [])]){
-    if (obj.parent !== scene) continue;
+    if (obj.parent !== scene && !controllers.includes(obj.parent)) continue;
     // 遠い写真は調べない（形の細かい写真を全部調べると重いので）
     if (obj.geometry && obj.geometry.boundingSphere){
       touchC.copy(obj.geometry.boundingSphere.center).applyMatrix4(obj.matrixWorld);
@@ -325,7 +326,7 @@ function grab(c, i, obj){
   A.autoArranged = false;
   const other = controllers[1 - i];
   if (other.userData.held === obj){
-    A.twoHand = { obj, d0: handDistance(), s0: obj.scale.x };
+    A.twoHand = { obj, d0: Math.max(0.02, handDistance()), s0: obj.scale.x };
     c.userData.scaler = true;
     c.userData.lineMat.color.set(YELLOW);
     other.userData.lineMat.color.set(YELLOW);
@@ -409,6 +410,10 @@ const controllers = [0,1].map(i => {
     const tp = touchPoint(i, touchP);
     const touched = tp && touchHit(tp);
     if (touched){ grab(c, i, touched); buzz(c, 0.3, 30); return; }
+    // もう片方の手で写真を持っているときは、どこでつまんでも「両手で拡大縮小」になる
+    //   （つまんだ手を広げると大きく、近づけると小さく。写真に触れていなくてよい）
+    const otherHeld = controllers[1 - i].userData.held;
+    if (otherHeld){ grab(c, i, otherHeld); buzz(c, 0.3, 30); return; }
     if (!A.laserOn) return;                 // 光線が OFF のときは、遠くの写真はつかまない
     const hit = raycaster.intersectObjects([...photos, ...(A.people || [])], false)[0];
     if (!hit) return;
