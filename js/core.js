@@ -55,6 +55,8 @@ const PARAMS = A.PARAMS = [
     fmt:v => Math.round(v*100) + 'cm' },
   { key:'bodyHole', label:'自分の体の周りを透明', min:0,    max:0.8,  step:0.05, def:0.3,
     fmt:v => v <= 0 ? 'なし' : '半径' + Math.round(v*100) + 'cm' },
+  { key:'bodyFace', label:'顔の前も透明',      options:['off','on'], def:'off',
+    names:{ off:'OFF', on:'ON' } },
   { key:'handCut',  label:'素手をくり抜く',    options:['on','off'], def:'on',
     names:{ on:'手の形', off:'楕円' } },
   { key:'occlude',  label:'現実の物で隠す',    options:['on','hard','debug','off'], def:'on',
