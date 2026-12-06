@@ -3,8 +3,9 @@
 //   （自分の体・足・家族・ペット・家具など）の所では、写真を描かないようにする。
 //   手は距離の測定が粗いので、手の形のくり抜き（handcut.js）と組み合わせて使う。
 //   調整パネル「手・表示」の「現実の物で隠す」：
-//     なめらか（おすすめ）：写真の1点ごとに、距離カメラから見た位置を計算して距離の画像を読み、縁をやわらかく透かす
-//     くっきり：距離を奥行きとして書き込んで、写真をばっさり切る（画面の位置でそのまま読むので、少しずれる）
+//     なめらか：写真の1点ごとに、距離カメラから見た位置を計算して距離の画像を読み、縁をやわらかく透かす
+//     なめらか（画面）：画面の位置のまま距離の画像を読み、縁をやわらかく透かす（距離カメラの向きを使わない）
+//     くっきり：距離を奥行きとして書き込んで、写真をばっさり切る（画面の位置のまま読む）
 //     確認表示：距離を色で重ねて見せる（近い：赤 → 遠い：青、読めない所：紫）
 //     OFF
 //
@@ -13,9 +14,9 @@
 //     そのため three.js には「距離の測定はない」と見せておき、ここで描く
 //   ・Quest の距離の画像は「奥行き（0〜1）」の画像。読み取りの設定をしないと 0 しか返らないので、受け取るたびに設定する
 //   ・奥行きの比較を切ると奥行きの書き込みまで止まる（WebGL の決まり）ので、「常に通す」で書き込む
-//   ・距離の画像は、目とは別の「距離カメラ」から、目より広い視野で撮られている。画面の位置のまま読むと、
-//     物が真ん中寄りにずれて（腕の内側だけ抜けて外側が抜けない）しまう。
-//     そのため「なめらか」では、写真の点の3D位置を距離カメラの向き・視野（projectionMatrix・transform）で写して読む
+//   ・距離の画像は、目とは別の「距離カメラ」から撮られている可能性がある。そのため「なめらか」では、
+//     写真の点の3D位置を距離カメラの向き・視野（projectionMatrix・transform）で写して読む。
+//     どちらが合っているか実機で比べられるように、画面の位置のまま読む「なめらか（画面）」も残す
 //   ・距離の画像は「10cmより近い所は測らない」決まりだが、画面の描き方（目から1cmより近い所を切る）はそのまま
 //   ・「自分の体の周りを透明」の筒は、顔の前までは届かないようにする（「顔の前も透明」ON で前と同じ）
 import * as THREE from 'three';
@@ -115,8 +116,7 @@ mesh.visible = false;
 scene.add(mesh);
 
 // =====================================================================
-// なめらか：写真の1点ごとに、その点を距離カメラから見た位置で距離の画像を4点読んで混ぜ、
-//           手前に現実の物があれば少しずつ透かす
+// なめらか：写真の1点ごとに、その点の現実の距離を4点読んで混ぜ、手前に現実の物があれば少しずつ透かす
 // =====================================================================
 const occU = {
   occTex: { value: depthTexture },
@@ -287,8 +287,8 @@ function update(){
   const vp = renderer.xr.getCamera().cameras[0];
   const vw = vp && vp.viewport ? vp.viewport.z : 1, vh = vp && vp.viewport ? vp.viewport.w : 1;
 
-  // なめらか（形式を確かめ終わってから。整数の画像のときは使えないので、くっきりにする）
-  const soft = (mode === 'on') && mesh.material === matF && checkErr === 2;
+  // なめらか・なめらか（画面）（形式を確かめ終わってから。整数の画像のときは使えないので、くっきりにする）
+  const soft = (mode === 'on' || mode === 'screen') && mesh.material === matF && checkErr === 2;
   const debug = mode === 'debug';
   if (soft){
     occU.occOn.value = 1;
@@ -297,13 +297,13 @@ function update(){
     occU.occNear.value = near; occU.occFar.value = far;
     occU.occCamNear.value = camera.near; occU.occCamFar.value = camera.far;
     occU.occBias.value = bias; occU.occSoft.value = SOFT;
-    // 距離カメラの向き・視野が分かれば、それで写す（分からなければ画面の位置のまま）
-    const m0 = depthVP(info, occU.occVP0.value);
-    const m1 = depthVP(info1 || info, occU.occVP1.value);
+    // 「なめらか」：距離カメラの向き・視野が分かれば、それで写す（分からなければ画面の位置のまま）
+    const m0 = mode === 'on' && depthVP(info, occU.occVP0.value);
+    const m1 = mode === 'on' && depthVP(info1 || info, occU.occVP1.value);
     occU.occUseVP.value = m0 && m1 ? 1 : 0;
     occU.occLayer0.value = Number.isInteger(info.imageIndex) ? info.imageIndex : 0;
     occU.occLayer1.value = info1 && Number.isInteger(info1.imageIndex) ? info1.imageIndex : 1;
-    if (!(m0 && m1)) tellOnce('novp', '距離カメラの向きが分からないので、画面の位置のまま読みます（少しずれます）');
+    if (mode === 'on' && !(m0 && m1)) tellOnce('novp', '距離カメラの向きが分からないので、画面の位置のまま読みます');
   }
   // くっきり・確認表示：見えない板で奥行きを書き込む
   if (!soft){
