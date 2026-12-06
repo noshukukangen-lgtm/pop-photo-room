@@ -2,21 +2,23 @@
 //   Quest 3 が毎フレーム測っている「目の前の物までの距離」を受け取り、写真より手前にある現実の物
 //   （自分の体・足・家族・ペット・家具など）の所では、写真を描かないようにする。
 //   手は距離の測定が粗いので、手の形のくり抜き（handcut.js）と組み合わせて使う。
-//   調整パネル「手・表示」の「現実の物で隠す」：ON／確認表示（距離を色で重ねて見せる）／OFF
+//   調整パネル「手・表示」の「現実の物で隠す」：
+//     なめらか（おすすめ）：写真を描くときに、距離の画像の4点を混ぜて、縁をやわらかく透かす（ギザギザが目立たない）
+//     くっきり：距離を奥行きとして書き込んで、写真をばっさり切る（縁が粗い 320×320 のギザギザになる）
+//     確認表示：距離を色で重ねて見せる（近い：赤 → 遠い：青、読めない所：紫）
+//     OFF
 //
 //   メモ：
 //   ・three.js（0.164）にも同じ仕組みがあるが、写真を描く前に画面がまっさらにされて効果が消える。
-//     そのため three.js には「距離の測定はない」と見せておき、ここで写真と同じ描画の中で書き込む
-//   ・Quest の距離の画像は「奥行き（0〜1）」の画像。読み取りの設定をしないと、読んでも 0 しか返らないので、
-//     受け取るたびに「そのまま読む」設定をする
-//   ・それでも読めない形式（整数の画像）だったときは、自動で整数用の読み方に切り替える
-//   ・奥行きの比較を切る（depthTest: false）と、奥行きの書き込みまで止まってしまう（WebGL の決まり）。
-//     そのため比較はするが「常に通す」（AlwaysDepth）にして、必ず書き込む
+//     そのため three.js には「距離の測定はない」と見せておき、ここで描く
+//   ・Quest の距離の画像は「奥行き（0〜1）」の画像。読み取りの設定をしないと 0 しか返らないので、受け取るたびに設定する
+//   ・奥行きの比較を切ると奥行きの書き込みまで止まる（WebGL の決まり）ので、「常に通す」で書き込む
 import * as THREE from 'three';
 
 const A = window.APP;
-const { renderer, scene, settings, camera } = A;
+const { renderer, scene, settings, camera, photos } = A;
 const gl = renderer.getContext();
+const SOFT = 0.04;   // なめらかに透かす幅（m）
 
 // ---------- VRに入るとき「距離の測定（depth-sensing）」も使わせてもらう ----------
 if (navigator.xr && navigator.xr.requestSession){
@@ -39,14 +41,15 @@ if (navigator.xr && navigator.xr.requestSession){
   };
 }
 
-// ---------- 距離を「奥行き」として書き込む、見えない板 ----------
+// =====================================================================
+// くっきり：距離を「奥行き」として書き込む、見えない板（確認表示もこれで色を出す）
+// =====================================================================
 const VERT = `
 void main(){
   gl_Position = vec4(position.xy, 0.0, 1.0);
 }`;
-// 共通：距離（m）→ 奥行き、確認表示の色
 const COMMON = `
-uniform float depthWidth, depthHeight, uNear, uFar, uBias, uDebug, uRawToM;
+uniform float depthWidth, depthHeight, uNear, uFar, uBias, uDebug, uRawToM, uWrite;
 float toLin(float d){ return uNear * uFar / (uFar - d * (uFar - uNear)); }
 float toDepth(float z){ return (uFar - uNear * uFar / z) / (uFar - uNear); }
 vec3 distColor(float m){   // 近い：赤 → 1.5m：黄緑 → 遠い：青
@@ -59,14 +62,13 @@ void put(float m, bool ok){
     return;
   }
   // 壁に貼った写真が壁にちらついて隠れないよう、現実の物を少しだけ奥にずらす（ゆとり）
-  gl_FragDepth = clamp(toDepth(m + uBias), 0.0, 1.0);
+  gl_FragDepth = uWrite > 0.5 ? clamp(toDepth(m + uBias), 0.0, 1.0) : 1.0;
   gl_FragColor = vec4(distColor(m), uDebug * 0.45);
 }
 vec3 coordOf(){
   vec2 c = vec2(gl_FragCoord.x / depthWidth, gl_FragCoord.y / depthHeight);
   return c.x >= 1.0 ? vec3(c.x - 1.0, c.y, 1.0) : vec3(c.x, c.y, 0.0);
 }`;
-// 奥行き（0〜1）の画像として読む
 const FRAG_F = `
 precision highp sampler2DArray;
 uniform sampler2DArray depthTex;
@@ -91,7 +93,7 @@ const uniforms = {
   depthTex: { value: depthTexture },
   depthWidth: { value: 1 }, depthHeight: { value: 1 },
   uNear: { value: 0.1 }, uFar: { value: 1000 }, uBias: { value: 0.06 },
-  uDebug: { value: 0 }, uRawToM: { value: 0.001 },
+  uDebug: { value: 0 }, uRawToM: { value: 0.001 }, uWrite: { value: 1 },
 };
 const makeMat = frag => new THREE.ShaderMaterial({
   vertexShader: VERT, fragmentShader: frag, uniforms,
@@ -105,6 +107,55 @@ mesh.frustumCulled = false;
 mesh.raycast = () => {};
 mesh.visible = false;
 scene.add(mesh);
+
+// =====================================================================
+// なめらか：写真を描くときに、その場所の現実の距離を4点で読んで混ぜ、手前に物があれば少しずつ透かす
+// =====================================================================
+const occU = {
+  occTex: { value: depthTexture },
+  occOn: { value: 0 },
+  occW: { value: 1 }, occH: { value: 1 },
+  occSize: { value: new THREE.Vector2(1, 1) },
+  occNear: { value: 0.1 }, occFar: { value: 1000 },
+  occBias: { value: 0.06 }, occSoft: { value: SOFT },
+};
+const OCC_FN = `
+precision highp sampler2DArray;
+uniform sampler2DArray occTex;
+uniform float occOn, occW, occH, occNear, occFar, occBias, occSoft;
+uniform vec2 occSize;
+float occLin(float d){ return occNear * occFar / (occFar - d * (occFar - occNear)); }
+// 距離の画像の1点：その点の現実の物が、写真より奥なら 1（見える）、手前なら 0（隠す）
+float occTap(ivec2 p, int layer, float zp){
+  p = clamp(p, ivec2(0), ivec2(occSize) - 1);
+  float d = texelFetch(occTex, ivec3(p, layer), 0).r;
+  if (d <= 0.0 || d >= 0.9999) return 1.0;            // 測れなかった所は隠さない
+  return smoothstep(-occSoft, occSoft, occLin(d) + occBias - zp);
+}
+float occVis(){
+  if (occOn < 0.5) return 1.0;
+  vec2 c = vec2(gl_FragCoord.x / occW, gl_FragCoord.y / occH);
+  int layer = 0;
+  if (c.x >= 1.0){ c.x -= 1.0; layer = 1; }
+  float zp = occLin(gl_FragCoord.z);                   // この写真の点までの距離
+  vec2 p = c * occSize - 0.5;
+  vec2 f = fract(p);
+  ivec2 i0 = ivec2(floor(p));
+  float a = occTap(i0, layer, zp), b = occTap(i0 + ivec2(1, 0), layer, zp);
+  float e = occTap(i0 + ivec2(0, 1), layer, zp), g = occTap(i0 + ivec2(1, 1), layer, zp);
+  return mix(mix(a, b, f.x), mix(e, g, f.x), f.y);     // 4点をなめらかに混ぜる（ギザギザを消す）
+}
+`;
+const OCC_FROM = 'gl_FragColor = vec4(col, alpha);';
+const OCC_TO = 'alpha *= occVis();\n  if (alpha < 0.01) discard;\n  gl_FragColor = vec4(col, alpha);';
+function patch(mat){
+  if (!mat || !mat.uniforms || mat.userData.occ) return;
+  if (!mat.fragmentShader.includes(OCC_FROM)) return;
+  mat.fragmentShader = mat.fragmentShader.replace('void main(){', OCC_FN + 'void main(){').replace(OCC_FROM, OCC_TO);
+  Object.assign(mat.uniforms, occU);
+  mat.userData.occ = true;
+  mat.needsUpdate = true;
+}
 
 // ---------- VRに入ったとき：距離の測定が使えるかを調べ、three.js には見せないようにする ----------
 let depthOn = false, told = {}, ownBinding = null, checkErr = 0;
@@ -146,11 +197,15 @@ function update(){
     const e = gl.getError();
     if (e === gl.INVALID_OPERATION && mesh.material === matF){
       mesh.material = matU;
-      A.note('距離の画像は整数の形式でした。読み方を切り替えます');
+      A.note('距離の画像は整数の形式でした。読み方を切り替えます（なめらかは使えないので、くっきりで隠します）');
     }
   }
   mesh.visible = false;
-  if (!renderer.xr.isPresenting || settings.occlude === 'off') return;
+  occU.occOn.value = 0;
+  for (const m of photos){ patch(m.material); if (m.userData.back) patch(m.userData.back.material); }
+
+  const mode = settings.occlude;
+  if (!renderer.xr.isPresenting || mode === 'off') return;
   if (!depthOn){ tellOnce('no', '現実の物で隠す：この機器・ブラウザでは使えません'); return; }
   const session = renderer.xr.getSession();
   if (session.depthUsage && session.depthUsage !== 'gpu-optimized'){ tellOnce('usage', '現実の物で隠す：この形式（' + session.depthUsage + '）には未対応です'); return; }
@@ -186,22 +241,36 @@ function update(){
     camera.far = far;
     camera.updateProjectionMatrix();
   }
-  const debug = settings.occlude === 'debug';
-  uniforms.uNear.value = near;
-  uniforms.uFar.value = far;
-  uniforms.uBias.value = settings.occBias ?? 0.06;
-  uniforms.uDebug.value = debug ? 1 : 0;
-  uniforms.uRawToM.value = info.rawValueToMeters > 0 ? info.rawValueToMeters : 0.001;
-  for (const m of [matF, matU]){
-    if (m.colorWrite !== debug){ m.colorWrite = debug; m.needsUpdate = true; }
-  }
+  const bias = settings.occBias ?? 0.06;
   const vp = renderer.xr.getCamera().cameras[0];
-  if (vp && vp.viewport){
-    uniforms.depthWidth.value = vp.viewport.z;
-    uniforms.depthHeight.value = vp.viewport.w;
+  const vw = vp && vp.viewport ? vp.viewport.z : 1, vh = vp && vp.viewport ? vp.viewport.w : 1;
+
+  // なめらか（整数の画像のときは使えないので、くっきりにする）
+  const soft = (mode === 'on') && mesh.material === matF;
+  const debug = mode === 'debug';
+  if (soft){
+    occU.occOn.value = 1;
+    occU.occW.value = vw; occU.occH.value = vh;
+    occU.occSize.value.set(info.width || 320, info.height || 320);
+    occU.occNear.value = near; occU.occFar.value = far;
+    occU.occBias.value = bias; occU.occSoft.value = SOFT;
   }
-  mesh.visible = true;
-  if (checkErr === 0){ gl.getError(); checkErr = 1; }   // 前のエラーを消してから、このフレームを描いて確かめる
+  // くっきり・確認表示：見えない板で奥行きを書き込む
+  if (!soft){
+    uniforms.uNear.value = near;
+    uniforms.uFar.value = far;
+    uniforms.uBias.value = bias;
+    uniforms.uDebug.value = debug ? 1 : 0;
+    uniforms.uWrite.value = 1;
+    uniforms.uRawToM.value = info.rawValueToMeters > 0 ? info.rawValueToMeters : 0.001;
+    for (const m of [matF, matU]){
+      if (m.colorWrite !== debug){ m.colorWrite = debug; m.needsUpdate = true; }
+    }
+    uniforms.depthWidth.value = vw;
+    uniforms.depthHeight.value = vh;
+    mesh.visible = true;
+    if (checkErr === 0){ gl.getError(); checkErr = 1; }   // 前のエラーを消してから、このフレームを描いて確かめる
+  }
   tellOnce('ok', '現実の物で隠す：使えます');
 }
 
@@ -211,5 +280,6 @@ renderer.render = (s, cam) => { update(); origRender(s, cam); };
 // VRを出たら、近い所・遠い所の決まりを元に戻す
 renderer.xr.addEventListener('sessionend', () => {
   depthOn = false;
+  occU.occOn.value = 0;
   camera.near = 0.01; camera.far = 50; camera.updateProjectionMatrix();
 });
