@@ -6,8 +6,8 @@ const { PARAMS, settings, photos, scene, camera, renderer } = A;
 
 // =====================================================================
 // 手から出る光線（レーザー）の ON・OFF
-//   OFF のときは光線を消し、光線で写真をつかむこともしない（うっかりつかまないように）。
-//   ただし、パネルが出ている間は押せるように光線を出す。手のひらのボタンか、パネルの「部屋」ページで切り替え
+//   OFF のときは光線を消し、遠くの写真を光線でつかむこともしない。写真に直接触れてつまめば、つかめる。
+//   パネルが出ている間は押せるように光線を出す。手のひらのボタンか、パネルの「部屋」ページで切り替え
 // =====================================================================
 const LASER_KEY = 'popPhotoLaser';
 A.laserOn = (() => { try { return localStorage.getItem(LASER_KEY) !== 'off'; } catch (e) { return true; } })();
@@ -27,7 +27,7 @@ const PAGES = [
   { name:'部屋', rows:[{ type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'clear' }] },
   { name:'写真', keys:['depth', 'relief', 'smooth', 'inflate', 'faceFit', 'tear', 'thresh', 'depthCut', 'back'] },
   { name:'動画・動き', keys:['vidBright', 'vidGamma', 'vidSat', 'follow', 'idle'] },
-  { name:'手・表示', keys:['handHole', 'handWide', 'handLen', 'bodyHole', 'fade', 'snap'] },
+  { name:'手・表示', keys:['handCut', 'handHole', 'handWide', 'handLen', 'bodyHole', 'fade', 'snap'] },
 ];
 // どのページにも入っていない項目（あとで増えたもの）は、最後のページに入れる
 {
@@ -282,6 +282,59 @@ function buzz(c, power = 0.6, ms = 60){
   try { const h = c.userData.gamepad && c.userData.gamepad.hapticActuators; h && h[0] && h[0].pulse(power, ms); } catch (e) {}
 }
 
+// ===== 写真に直接触れてつかむ =====
+//   素手：親指と人差し指の先の真ん中（つまんだ所）、コントローラー：握っている所。
+//   そこから写真の面まで（表・裏どちらからでも）6cm 以内なら「触れている」とみなす
+const TOUCH = 0.06;
+const touchRay = new THREE.Raycaster(), touchN = new THREE.Vector3(), touchQ = new THREE.Quaternion(),
+      touchP = new THREE.Vector3(), touchC = new THREE.Vector3();
+function touchPoint(i, out){
+  const h = hands[i];
+  const it = joint(h, 'index-finger-tip'), th = joint(h, 'thumb-tip');
+  if (it && th) return out.addVectors(it, th).multiplyScalar(0.5);
+  const g = grips[i];
+  if (renderer.xr.isPresenting && g.visible){ g.getWorldPosition(out); return out; }
+  return null;
+}
+function touchHit(p){
+  let best = null, bd = TOUCH;
+  touchRay.near = 0; touchRay.far = 0.4;
+  for (const obj of [...photos, ...(A.people || [])]){
+    if (obj.parent !== scene) continue;
+    // 遠い写真は調べない（形の細かい写真を全部調べると重いので）
+    if (obj.geometry && obj.geometry.boundingSphere){
+      touchC.copy(obj.geometry.boundingSphere.center).applyMatrix4(obj.matrixWorld);
+      if (touchC.distanceTo(p) > obj.geometry.boundingSphere.radius * obj.scale.x + 0.2) continue;
+    }
+    obj.getWorldQuaternion(touchQ);
+    touchN.set(0, 0, 1).applyQuaternion(touchQ);
+    for (const s of [1, -1]){
+      touchRay.ray.origin.copy(p).addScaledVector(touchN, 0.2 * s);
+      touchRay.ray.direction.copy(touchN).multiplyScalar(-s);
+      const h = touchRay.intersectObject(obj, false)[0];
+      if (!h) continue;
+      const d = Math.abs(h.distance - 0.2);
+      if (d < bd){ bd = d; best = obj; }
+    }
+  }
+  return best;
+}
+
+// つかむ（もう片方の手が同じ写真を持っていれば、両手で拡大縮小）
+function grab(c, i, obj){
+  A.autoArranged = false;
+  const other = controllers[1 - i];
+  if (other.userData.held === obj){
+    A.twoHand = { obj, d0: handDistance(), s0: obj.scale.x };
+    c.userData.scaler = true;
+    c.userData.lineMat.color.set(YELLOW);
+    other.userData.lineMat.color.set(YELLOW);
+  } else {
+    c.attach(obj);
+    c.userData.held = obj;
+  }
+}
+
 // 指している場所に出す輪（メニューの上で、どこを指しているか分かるように）。明るい部屋でも見えるよう黒いふちつき
 function makeDot(){
   const d = new THREE.Group();
@@ -325,9 +378,6 @@ function makeBeam(){
   return { group, core };
 }
 
-// パネル（調整・動画ライブラリなど）がどれか出ているか
-const anyPanelOpen = () => panel.visible || A.uiPanels.some(p => p.mesh.visible);
-
 const controllers = [0,1].map(i => {
   const c = renderer.xr.getController(i);
   const { group: line, core: lineMat } = makeBeam();
@@ -355,20 +405,14 @@ const controllers = [0,1].map(i => {
         return;
       }
     }
-    if (!A.laserOn) return;                 // 光線が OFF のときは、写真をつかまない
+    // 写真に直接触れていれば、それをつかむ（光線の ON・OFF に関係なく）
+    const tp = touchPoint(i, touchP);
+    const touched = tp && touchHit(tp);
+    if (touched){ grab(c, i, touched); buzz(c, 0.3, 30); return; }
+    if (!A.laserOn) return;                 // 光線が OFF のときは、遠くの写真はつかまない
     const hit = raycaster.intersectObjects([...photos, ...(A.people || [])], false)[0];
     if (!hit) return;
-    A.autoArranged = false;
-    const other = controllers[1 - i];
-    if (other.userData.held === hit.object){
-      A.twoHand = { obj: hit.object, d0: handDistance(), s0: hit.object.scale.x };
-      c.userData.scaler = true;
-      c.userData.lineMat.color.set(YELLOW);
-      other.userData.lineMat.color.set(YELLOW);
-    } else {
-      c.attach(hit.object);
-      c.userData.held = hit.object;
-    }
+    grab(c, i, hit.object);
   });
 
   c.addEventListener('selectend', () => {
@@ -446,8 +490,8 @@ function updatePanelHover(){
   controllers.forEach((c, i) => {
     const dot = c.userData.dot;
     ids[i] = null; extra[i] = null;
-    // 光線が OFF でも、パネルが出ている間・つかんでいる間は光線を出す
-    const show = A.laserOn || open || !!drags[i] || !!c.userData.held || !!c.userData.scaler;
+    // 光線が OFF でも、パネルが出ている間・パネルを動かしている間は光線を出す
+    const show = A.laserOn || open || !!drags[i];
     c.userData.line.visible = show;
     if (!show){ dot.visible = false; return; }
     let hit = null;
@@ -580,6 +624,8 @@ function updateHands(){
     const w = joint(h, 'wrist'), mid = joint(h, 'middle-finger-phalanx-proximal'),
           ix = joint(h, 'index-finger-metacarpal'), pk = joint(h, 'pinky-finger-metacarpal');
     if (renderer.xr.isPresenting && w && mid && ix && pk){
+      // 素手で「手の形にくり抜く」なら、楕円は使わない（handcut.js が手の形にくり抜く）
+      if (settings.handCut !== 'off'){ u.copy(A.FAR); return; }
       // 素手：手のひらの真ん中から、指の付け根の向きに伸ばす。横は人差し指〜小指の向き
       u.addVectors(w, mid).multiplyScalar(0.5);
       dir.subVectors(mid, w).normalize();
