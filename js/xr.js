@@ -24,7 +24,7 @@ A.setLaser = on => {
 const PW = 1024, HEAD = 110, TABH = 92, ROWH = 80;
 const PAGE_KEY = 'popPhotoPanelPage';
 const PAGES = [
-  { name:'部屋', rows:[{ type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'clear' }] },
+  { name:'部屋', rows:[{ type:'room' }, { type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'clear' }] },
   { name:'写真', keys:['depth', 'relief', 'smooth', 'inflate', 'faceFit', 'tear', 'thresh', 'depthCut', 'back'] },
   { name:'動画・動き', keys:['vidBright', 'vidGamma', 'vidSat', 'follow', 'idle'] },
   { name:'手・表示', keys:['handCut', 'handHole', 'handWide', 'handLen', 'bodyHole', 'fade', 'snap'] },
@@ -106,6 +106,9 @@ function rowButtons(r, i){
   else if (r.type === 'laser') list = [
     { x0:660, x1:1000, y0, y1, text: A.laserOn ? 'ON' : 'OFF', act:() => A.setLaser(!A.laserOn) },
   ];
+  else if (r.type === 'room') list = [
+    { x0:660, x1:1000, y0, y1, text:'切り替え・追加', act:() => { if (A.openRooms){ panel.visible = false; A.openRooms(panel); } } },
+  ];
   else if (r.type === 'library') list = [
     { x0:660, x1:1000, y0, y1, text:'選ぶ・しまう', act:() => { if (A.openLibrary){ panel.visible = false; A.openLibrary(panel); } } },
   ];
@@ -185,8 +188,14 @@ A.drawPanel = () => {
     if (r.type === 'cutall') g.fillText('切り抜き（全部）', 36, cy);
     if (r.type === 'laser') g.fillText('手の光線', 36, cy);
     if (r.type === 'library') g.fillText('動画ライブラリ', 36, cy);
+    if (r.type === 'room'){
+      const nm = A.roomName ? A.roomName(A.curRoom) : '';
+      g.fillText('部屋：', 36, cy);
+      g.fillStyle = '#ffd36b'; g.font = 'bold 36px sans-serif';
+      g.fillText(nm.length > 11 ? nm.slice(0, 10) + '…' : nm, 132, cy);
+    }
     if (r.type === 'arrange') g.fillText('並べ直す', 36, cy);
-    if (r.type === 'clear') g.fillText(`写真（${photos.length} 枚）` + ((A.people || []).length ? `・人物 ${A.people.length}` : ''), 36, cy);
+    if (r.type === 'clear') g.fillText(`この部屋 ${photos.length} 枚` + ((A.people || []).length ? `・人物 ${A.people.length}` : ''), 36, cy);
     if (r.type === 'num'){
       g.textAlign = 'right'; g.fillStyle = '#7cf'; g.font = 'bold 38px sans-serif';
       g.fillText(r.p.fmt(settings[r.p.key]), 640, cy);
