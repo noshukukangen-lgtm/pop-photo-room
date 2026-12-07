@@ -15,7 +15,8 @@ import os, io, sys, json, zipfile, subprocess, numbers
 import numpy as np
 from PIL import Image, ImageOps, PngImagePlugin
 
-LONG_SIDE = 3072     # 出力の長辺（大きすぎるとQuestのブラウザがメモリ不足になるので3072に）
+LONG_SIDE = 6144     # 出力の長辺の上限。これ以下の写真（スマホのふつうの写真・2400万画素まで）は縮めずに元の細かさのまま作る
+                     # これより大きい写真（5000万画素など）だけ、Questのブラウザがメモリ不足で止まらないよう 6144 まで縮める
 MODEL_SIZE = 2048    # 切り抜きAIに入れる大きさ
 DEPTH_SIZE = 1022    # 奥行きAIに入れる大きさ（14の倍数）
 SKIP_DONE = True     # もうできている写真は飛ばす
