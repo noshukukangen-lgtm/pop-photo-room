@@ -31,7 +31,9 @@ async function analyzeWithAI(file, label){
     const [mw, mh] = A.fitSize(img.width, img.height, A.MAX_MASK);
     const maskCanvas = A.rawToCanvas(maskRaw, mw, mh);
     const M = A.canvasToGrid(maskCanvas, gw, gh);
-    return { src: img, width: img.width, height: img.height, G, M, gw, gh, maskCanvas };
+    // 保存は元の写真ファイルそのまま（縮めない・作り直さないので画質が落ちない）。近づいたときの高画質表示にも使う
+    return { src: img, width: img.width, height: img.height, G, M, gw, gh, maskCanvas,
+             full: { photo: file, w: img.width, h: img.height } };
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -116,6 +118,8 @@ async function readPopFile(file, label){
     px[o] = v; px[o+1] = v; px[o+3] = 255;
   }
   rctx.putImageData(id, 0, 0);
+  // 元の細かさの切り抜き（保存用・近づいたときの高画質表示用）
+  const fullMask = await new Promise(r => rc.toBlob(r, 'image/png'));
   const [mw, mh] = A.fitSize(W, H, A.MAX_MASK);
   const maskCanvas = document.createElement('canvas');
   maskCanvas.width = mw; maskCanvas.height = mh;
@@ -131,10 +135,20 @@ async function readPopFile(file, label){
   const lctx = lc.getContext('2d');
   lctx.imageSmoothingQuality = 'high';
   lctx.drawImage(img, 0, 0, W, H, 0, 0, pw, ph);
+  // 元の細かさの写真（保存用・近づいたときの高画質表示用）。縮めずに PNG（劣化なし）で持つ
+  let fullPhoto = null;
+  if (W > pw){
+    const fc = document.createElement('canvas');
+    fc.width = W; fc.height = H;
+    fc.getContext('2d').drawImage(img, 0, 0, W, H, 0, 0, W, H);
+    fullPhoto = await new Promise(r => fc.toBlob(r, 'image/png'));
+    fc.width = fc.height = 1;
+  }
   img.src = '';               // 大きな元画像を手放す
   const heads = headsFrom(await pngText(file));
   if (heads) A.note(`${label}：Colabで見つけた顔 ${heads.length} 人`);
-  return { src: lc, width: W, height: H, G, M, gw, gh, maskCanvas, heads };
+  return { src: lc, width: W, height: H, G, M, gw, gh, maskCanvas, heads,
+           full: { photo: fullPhoto, mask: fullMask, w: W, h: H, mw: W, mh: H } };
 }
 
 // =====================================================================
