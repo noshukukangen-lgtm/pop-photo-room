@@ -18,7 +18,9 @@ import numpy as np
 from PIL import Image
 import loop_tool as lt
 
-MAX_LONG = 1920          # 長い辺の上限（Questで滑らかに再生できる大きさ）
+MAX_LONG = 3840          # 長い辺の上限（元の画質：4Kまでは縮めない。フルHDより大きいときは HEVC で作る）
+LIGHT_LONG = 1920        # 軽め（カクつくとき）：長い辺 1920・H.264
+QUALITY = 'orig'         # 'orig'（元の画質・おすすめ）か 'light'（軽め）
 FPS_MAX = 30             # コマ数の上限
 DEPTH_AI = 'pro2'        # 'pro2'（Depth Pro 2）か 'v2'（Depth Anything V2）
 PRO2_SIZE = 'l'          # Depth Pro 2 の大きさ：'s'（小）・'b'・'l'（大・おすすめ）・'h'（最大・遅くメモリも多い）
@@ -401,7 +403,11 @@ def pack(rgb, alpha, D, B):
     return np.concatenate([rgb, np.repeat(bottom[:, :, None], 3, axis=2)], axis=0)
 
 
-def _encoder_args(log):
+def _encoder_args(log, w=0, h=0):
+    # 4K など大きい動画は H.264 では Quest が再生できない大きさになる（映像の下に型紙を足して高さが1.5倍になるため）ので HEVC で作る
+    if max(w, h) > 2048:
+        log(f'動画の大きさ：{w}×{h}（元の画質のまま）')
+        return lt._video_encoder(False, log)
     t = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=512x512:d=0.2',
                         '-c:v', 'h264_nvenc', '-f', 'null', '-'], capture_output=True)
     if t.returncode == 0:
@@ -416,12 +422,30 @@ def _size(path, t):
     """長い辺を MAX_LONG までにした大きさ（縦横の回転も考える）。型紙の都合で 横は6・縦は4 の倍数"""
     W0, H0 = lt.src_size(path, t)            # 黒い帯を切り落としたあとの大きさ（縦動画もそのまま縦）
     w64, h64 = lt.frame_size(path, t, 64)
-    long = min(max(W0, H0), MAX_LONG)
+    long = min(max(W0, H0), LIGHT_LONG if QUALITY == 'light' else MAX_LONG)
     w = long if w64 >= h64 else int(round(long * w64 / h64))
     w -= w % 6
     h = int(round(w * h64 / w64))
     h -= h % 4
     return w, h
+
+
+def _fit_ram(w, h, n, log):
+    """コマを全部メモリに持つ作り方（ループ）で、4Kのままだとメモリが足りないときだけ、足りる大きさまで縮める"""
+    try:
+        import psutil
+        avail = psutil.virtual_memory().available
+    except Exception:
+        return w, h
+    need = n * w * h * 3 * 3                 # 映像・つなぎ目をならした映像・作業の分
+    if need <= avail * 0.6:
+        return w, h
+    k = (avail * 0.6 / need) ** 0.5
+    w2 = int(w * k); w2 -= w2 % 6
+    h2 = int(round(w2 * h / w)); h2 -= h2 % 4
+    log(f'このループは長くて、{w}×{h} のままだとColabのメモリが足りないので、{w2}×{h2} にします'
+        '（ループを短めの場面にすると、元の大きさのまま作れます）')
+    return w2, h2
 
 
 def _tag():
@@ -483,7 +507,7 @@ def encode_3d(frames, alpha, out, fps, log=print, loop=True):
     log('動画にしています…')
     enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24',
                             '-s', f'{w}x{h + h // 2}', '-framerate', f'{fps}', '-i', 'pipe:0']
-                           + _encoder_args(log) + ['-movflags', '+faststart', out], stdin=subprocess.PIPE)
+                           + _encoder_args(log, w, h) + ['-movflags', '+faststart', out], stdin=subprocess.PIPE)
     for i in range(n):
         enc.stdin.write(np.ascontiguousarray(pack(frames[i], alpha[i], D[i], Bs[i])).tobytes())
     enc.stdin.close()
@@ -517,7 +541,7 @@ def make_full_3d(path, t, log, box, half=None):
     enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-y',
                             '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{w}x{h + h // 2}', '-framerate', f'{fps}', '-i', 'pipe:0',
                             '-ss', f'{s:.3f}', '-t', f'{L:.3f}', '-i', path,
-                            '-map', '0:v', '-map', '1:a?'] + _encoder_args(log) +
+                            '-map', '0:v', '-map', '1:a?'] + _encoder_args(log, w, h) +
                            ['-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-shortest', out],
                            stdin=subprocess.PIPE)
     matter = Matter(h, w)
@@ -578,6 +602,7 @@ def make_loop_3d(path, t, log, box):
     s, L, d = lt.find_loop(path, t, dur)
     log(f'{lt.fmt(s)} から {L:.1f} 秒を使います（つなぎ目の差 {d:.1f}、小さいほどなめらか）')
     w, h = _size(path, s)
+    w, h = _fit_ram(w, h, int(L * lt.FPS) + 1, log)
     frames = lt.read_frames(path, s, L, w, lt.FPS)
     log(f'人物を切り抜いています…（{len(frames)} コマ）')
     a = matte_all(frames, log)
@@ -595,7 +620,8 @@ def to_3d(path, loop=True, log=print):
     """できている動画（AIで作った〜_ai.mp4 など）を、全部のコマで立体になる〜_3d.mp4 に作り直す"""
     _, _, fps = lt._probe(path)
     dur = lt.duration(path)
-    w, _ = _size(path, 0)
+    w, h = _size(path, 0)
+    w, _ = _fit_ram(w, h, int(dur * fps) + 1, log)
     frames = lt.read_frames(path, 0, dur, w, fps)
     log(f'{os.path.basename(path)}：{frames.shape[2]}×{frames.shape[1]}・{len(frames)} コマ。人物を切り抜いています…')
     a = matte_all(frames, log)
@@ -613,12 +639,16 @@ def to_3d(path, loop=True, log=print):
     return out
 
 
-def start(upload=True, depth=None, size=None, matte=None, face=None):
+def start(upload=True, depth=None, size=None, matte=None, face=None, quality=None):
     """loop_tool の画面で、VR180以外は全部のコマで立体になる動画を作るようにして開く
     depth：'pro2'（Depth Pro 2）か 'v2'（Depth Anything V2）。size：Depth Pro 2 の大きさ 's'・'b'・'l'・'h'
     matte：'ma2'（MatAnyone 2）か 'rvm'（Robust Video Matting）
-    face：True なら顔の範囲は切り抜きで消さず、顔の形を奥行きAIに合わせる"""
-    global DEPTH_AI, PRO2_SIZE, _pro2, MATTE_AI, FACE_FIX
+    face：True なら顔の範囲は切り抜きで消さず、顔の形を奥行きAIに合わせる
+    quality：'orig'（元の画質・4Kまで縮めない）か 'light'（軽め・長い辺1920。Questでカクつくとき）"""
+    global DEPTH_AI, PRO2_SIZE, _pro2, MATTE_AI, FACE_FIX, QUALITY
+    if quality:
+        QUALITY = 'light' if quality == 'light' else 'orig'
+    print('画質：' + ('軽め（長い辺1920・H.264）' if QUALITY == 'light' else '元の画質（4Kまで縮めない。フルHDより大きいときは HEVC）'))
     if face is not None:
         FACE_FIX = bool(face)
     if depth:
