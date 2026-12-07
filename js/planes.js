@@ -100,14 +100,15 @@ A.findSnap = m => {
   const c = m.getWorldPosition(new THREE.Vector3());
   let best = null, bestD = SNAP;
 
-  // 1) 壁・床・天井に貼り付ける（写真の向きが面とだいたい同じとき）
+  // 1) 壁・床・天井に貼り付ける（写真の向きが面とだいたい同じとき。約35°以内）
   for (const p of planes){
-    if (Math.abs(n.dot(p.normal)) < 0.6) continue;
+    if (Math.abs(n.dot(p.normal)) < 0.82) continue;
     const d = distTo(p, c, 0.3);
     if (d < bestD){ bestD = d; best = { type: 'flat', p }; }
   }
-  // 2) 全身の写真が立っていて、足が床や台の近くなら、足をのせて立たせる
-  if (!best && L.fullBody && Math.abs(up.y) > 0.7){
+  // 2) 全身の写真がほぼまっすぐ立っていて（傾き約12°以内）、足が床や台の近くなら、足をのせて立たせる
+  //    わざと斜めにした写真は、まっすぐに直さずそのままにする
+  if (!best && L.fullBody && up.y > 0.98){
     const feet = m.localToWorld(new THREE.Vector3(L.cx, L.bottom, 0));
     let bd = SNAP;
     for (const p of planes){
@@ -124,8 +125,8 @@ A.applySnap = (m, s) => {
   const p = s.p;
   const { n, up } = axes(m);
   if (s.type === 'flat'){
-    // 壁ならまっすぐ立てて、床・天井なら今の向きのまま、面にぴったり重ねる
-    orient(m, p.normal, p.kind === 'wall' ? UP : up);
+    // 面にぴったり重ねる。面の上での傾き（斜めに貼る）は、今の向きのまま残す
+    orient(m, p.normal, up);
     const dist = m.position.clone().sub(p.point).dot(p.normal);
     m.position.addScaledVector(p.normal, -dist + 0.01);
   } else {

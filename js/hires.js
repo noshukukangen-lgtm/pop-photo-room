@@ -8,6 +8,7 @@
 //   （髪の縁・指まわり・顔の凹凸がはっきりする。離れたら元の形に戻す）
 //   重くならないように：形を細かくするのはいちばん近い1枚だけ（色は2枚まで）。後ろの影は元の形のまま。
 //   切り替えの重い作業は1フレームずつ分けて行い、カクッとしにくくする。
+//   （画像は別の作業係で縮めながら開き、画面の上で描き直さずにそのままGPUに送る。形の下ごしらえと差し替えも別のフレームに）
 //   調整パネル「近づいたら高画質」で「色と形」「色だけ」「OFF」を選べる
 import * as THREE from 'three';
 
@@ -55,24 +56,53 @@ function distTo(m){
 }
 
 // 保存してある大きな画像を、長い辺 HI_MAX までの大きさで開いてテクスチャにする
+//   上下は開くときに反転しておく（WebGL の向きに合わせる）。写真の回転情報（スマホ写真の縦向きなど）は反映される
 async function openTex(blob, w, h, color){
   const [rw, rh] = A.fitSize(w, h, HI_MAX);
   let bm;
-  try { bm = await createImageBitmap(blob, { resizeWidth: rw, resizeHeight: rh, resizeQuality: 'high' }); }
-  catch (e) { bm = await createImageBitmap(blob); }
-  const cv = document.createElement('canvas');
-  cv.width = bm.width; cv.height = bm.height;
-  cv.getContext('2d').drawImage(bm, 0, 0);
-  if (bm.close) bm.close();
+  try { bm = await createImageBitmap(blob, { resizeWidth: rw, resizeHeight: rh, resizeQuality: 'high', imageOrientation: 'flipY' }); }
+  catch (e) { bm = await createImageBitmap(blob, { imageOrientation: 'flipY' }); }
   await nextFrame();
-  const tex = A.toTexture(cv, color);
+  const tex = new THREE.Texture(bm);
+  tex.flipY = false;
+  if (color) tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = A.ANISO;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
   renderer.initTexture(tex);              // GPUに送る（送ったら元の画像は手放す）
-  cv.width = cv.height = 1;
+  if (bm.close) bm.close();
   return tex;
 }
 
+// 細かい格子の大きさに、なめらかに引き伸ばす（ふくらみはもともと粗い格子で作っているので、引き伸ばしで十分）
+function upsample(src, sw, sh, dw, dh){
+  const out = new Float32Array(dw * dh);
+  for (let y = 0; y < dh; y++){
+    const fy = Math.min(sh - 1, Math.max(0, (y + 0.5) * sh / dh - 0.5));
+    const y0 = Math.floor(fy), y1 = Math.min(y0 + 1, sh - 1), ay = fy - y0;
+    for (let x = 0; x < dw; x++){
+      const fx = Math.min(sw - 1, Math.max(0, (x + 0.5) * sw / dw - 0.5));
+      const x0 = Math.floor(fx), x1 = Math.min(x0 + 1, sw - 1), ax = fx - x0;
+      out[y * dw + x] = src[y0 * sw + x0] * (1 - ax) * (1 - ay) + src[y0 * sw + x1] * ax * (1 - ay)
+                      + src[y1 * sw + x0] * (1 - ax) * ay + src[y1 * sw + x1] * ax * ay;
+    }
+  }
+  return out;
+}
+
 // 形を細かくする：奥行きと切り抜きの格子を細かいものに替え、板の分割も増やして作り直す
-function shapeHi(m, rec){
+// 下ごしらえ（1フレーム目）：なめらかにした奥行きと、ふくらみを細かい格子で用意する
+function prepShape(m, rec){
+  const u = m.userData;
+  return {
+    P: A.smoothDepth(rec.Ghi, rec.Mhi, rec.gwHi, rec.ghHi, A.settings.smooth), smoothR: A.settings.smooth,
+    B: upsample(u.B, u.gw, u.gh, rec.gwHi, rec.ghHi),
+  };
+}
+// 差し替え（2フレーム目）
+function shapeHi(m, rec, prep){
   const u = m.userData, g = m.geometry.parameters, aspect = g.width / g.height;
   const segX = aspect >= 1 ? SEG_HI : Math.max(2, Math.round(SEG_HI * aspect));
   const segY = aspect >= 1 ? Math.max(2, Math.round(SEG_HI / aspect)) : SEG_HI;
@@ -80,7 +110,7 @@ function shapeHi(m, rec){
   const lo = { geo: m.geometry, G: u.G, M: u.M, B: u.B, gw: u.gw, gh: u.gh, P: u.P, smoothR: u.smoothR,
                depth: A.settings.depth, relief: A.settings.relief, inflate: A.settings.inflate, faceFit: A.settings.faceFit };
   Object.assign(u, { G: rec.Ghi, M: rec.Mhi, gw: rec.gwHi, gh: rec.ghHi,
-                     B: A.computeBulge(rec.Mhi, rec.gwHi, rec.ghHi, g.height), smoothR: null, headMapsFor: null });
+                     B: prep.B, P: prep.P, smoothR: prep.smoothR, headMapsFor: null });
   m.geometry = geo;                // 後ろの影（back）は元の形のまま（見えにくいので、細かくしても重くなるだけ）
   A.applyGeometry(m);
   return { lo, geo };
@@ -136,9 +166,14 @@ async function setShape(m, on){
   const st = state.get(m);
   if (!st || !st.hi) return;
   if (on && !st.hi.shape && st.rec){
-    await nextFrame();
-    if (!photos.includes(m) || !st.hi) return;
-    try { st.hi.shape = shapeHi(m, st.rec); }
+    try {
+      await nextFrame();
+      if (!photos.includes(m) || !st.hi) return;
+      const prep = prepShape(m, st.rec);
+      await nextFrame();
+      if (!photos.includes(m) || !st.hi || st.hi.shape) return;
+      st.hi.shape = shapeHi(m, st.rec, prep);
+    }
     catch (e) { st.rec = null; A.note('細かい形にできませんでした：' + (e.message || e)); }
   } else if (!on && st.hi.shape){
     shapeLo(m, st.hi.shape);
