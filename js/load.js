@@ -265,6 +265,8 @@ async function makePopPhoto(file, label){
   A.buildPhotoMesh(data);
   A.note(`${label}：完了`);
 }
+// 写真ライブラリ（photolib.js）からも同じ流れで読み込めるように、外から呼べるようにしておく
+A.addPhotoFile = makePopPhoto;
 
 $('files').addEventListener('change', async e => {
   const files = [...(e.target.files || [])];
@@ -282,7 +284,7 @@ $('files').addEventListener('change', async e => {
     }
     A.setBar('allBox','allFill','allText', i/n, `全体 ${i} / ${n} 枚 完了 ${eta}`);
     try {
-      await makePopPhoto(files[i], `${i+1} 枚目`);
+      await A.addPhotoFile(files[i], `${i+1} 枚目`);
     } catch (err) {
       const msg = err && err.message ? err.message : String(err);
       const hint = /読み込めません/.test(msg) && photos.length >= 8
