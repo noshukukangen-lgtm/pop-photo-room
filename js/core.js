@@ -67,6 +67,8 @@ const PARAMS = A.PARAMS = [
     names:{ hide:'非表示', shadow:'影', show:'表示' } },
   { key:'snap',     label:'壁・床に吸い付く',  options:['on','off'], def:'on',
     names:{ on:'ON', off:'OFF' } },
+  { key:'hires',    label:'近づいたら高画質',  options:['on','color','off'], def:'on',
+    names:{ on:'色と形', color:'色だけ', off:'OFF' } },
 ];
 const STORE_KEY = 'popPhotoSettings.v3';
 A.RUN_KEY = 'popPhotoRunning';   // 切り抜き中に落ちたかどうかの目印
