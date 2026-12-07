@@ -76,6 +76,8 @@ function headsFrom(meta){
   } catch (e) { return null; }
 }
 
+const GRID_HI = 1024;   // 近づいたときの細かい形に使う奥行きの格子（長い辺）
+
 // Colabで作った「〜_pop.png」 → AIを使わず、中のデータをそのまま使う
 //   左半分＝写真、右半分＝ 赤:奥行き上位8bit / 緑:奥行き下位8bit / 青:切り抜き
 async function readPopFile(file, label){
@@ -96,20 +98,34 @@ async function readPopFile(file, label){
   const px = id.data;
 
   // 奥行き計算用の小さい格子に平均して縮める
+  //   ふだんの形は長い辺 512（A.GRID）。近づいたときの細かい形用に、長い辺 1024（GRID_HI）の格子も一緒に作って保存する
   const [gw, gh] = A.fitSize(W, H, A.GRID);
   const G = new Float32Array(gw*gh), M = new Float32Array(gw*gh), cnt = new Float32Array(gw*gh);
+  const [gw2, gh2] = A.fitSize(W, H, GRID_HI);
+  const hiOn = gw2 > gw || gh2 > gh;
+  const G2 = hiOn ? new Float32Array(gw2*gh2) : null, M2 = hiOn ? new Float32Array(gw2*gh2) : null,
+        cnt2 = hiOn ? new Float32Array(gw2*gh2) : null;
   for (let y = 0; y < H; y++){
     const gy = Math.min(gh-1, Math.floor(y * gh / H));
+    const gy2 = Math.min(gh2-1, Math.floor(y * gh2 / H));
     for (let x = 0; x < W; x++){
       const gx = Math.min(gw-1, Math.floor(x * gw / W));
       const o = (y*W + x) * 4, g = gy*gw + gx;
-      G[g] += (px[o] * 256 + px[o+1]) / 65535;
-      M[g] += px[o+2] / 255;
+      const dv = (px[o] * 256 + px[o+1]) / 65535, mv = px[o+2] / 255;
+      G[g] += dv;
+      M[g] += mv;
       cnt[g]++;
+      if (hiOn){
+        const g2 = gy2*gw2 + Math.min(gw2-1, Math.floor(x * gw2 / W));
+        G2[g2] += dv; M2[g2] += mv; cnt2[g2]++;
+      }
     }
   }
   for (let i = 0; i < gw*gh; i++){
     if (cnt[i] > 0){ G[i] /= cnt[i]; M[i] /= cnt[i]; }
+  }
+  if (hiOn) for (let i = 0; i < gw2*gh2; i++){
+    if (cnt2[i] > 0){ G2[i] /= cnt2[i]; M2[i] /= cnt2[i]; }
   }
 
   // 切り抜き（青）を白黒の画像にして、型紙にする
@@ -148,7 +164,8 @@ async function readPopFile(file, label){
   const heads = headsFrom(await pngText(file));
   if (heads) A.note(`${label}：Colabで見つけた顔 ${heads.length} 人`);
   return { src: lc, width: W, height: H, G, M, gw, gh, maskCanvas, heads,
-           full: { photo: fullPhoto, mask: fullMask, w: W, h: H, mw: W, mh: H } };
+           full: { photo: fullPhoto, mask: fullMask, w: W, h: H, mw: W, mh: H,
+                   hiG: G2, hiM: M2, hiW: hiOn ? gw2 : 0, hiH: hiOn ? gh2 : 0 } };
 }
 
 // =====================================================================
