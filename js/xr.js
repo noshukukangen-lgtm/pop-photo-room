@@ -24,7 +24,7 @@ A.setLaser = on => {
 const PW = 1024, HEAD = 110, TABH = 92, ROWH = 80;
 const PAGE_KEY = 'popPhotoPanelPage';
 const PAGES = [
-  { name:'部屋', rows:[{ type:'room' }, { type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'clear' }] },
+  { name:'部屋', rows:[{ type:'room' }, { type:'photolib' }, { type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'clear' }] },
   { name:'写真', keys:['depth', 'relief', 'smooth', 'inflate', 'faceFit', 'tear', 'thresh', 'depthCut', 'back'] },
   { name:'動画・動き', keys:['vidBright', 'vidGamma', 'vidSat', 'follow', 'idle'] },
   { name:'手・表示', keys:['handCut', 'handHole', 'handWide', 'handLen', 'bodyHole', 'fade', 'snap'] },
@@ -109,6 +109,9 @@ function rowButtons(r, i){
   else if (r.type === 'room') list = [
     { x0:660, x1:1000, y0, y1, text:'切り替え・追加', act:() => { if (A.openRooms){ panel.visible = false; A.openRooms(panel); } } },
   ];
+  else if (r.type === 'photolib') list = [
+    { x0:660, x1:1000, y0, y1, text:'選ぶ・しまう', act:() => { if (A.openPhotoLib){ panel.visible = false; A.openPhotoLib(panel); } } },
+  ];
   else if (r.type === 'library') list = [
     { x0:660, x1:1000, y0, y1, text:'選ぶ・しまう', act:() => { if (A.openLibrary){ panel.visible = false; A.openLibrary(panel); } } },
   ];
@@ -187,6 +190,7 @@ A.drawPanel = () => {
     if (r.type === 'num' || r.type === 'cycle') g.fillText(r.p.label, 36, cy);
     if (r.type === 'cutall') g.fillText('切り抜き（全部）', 36, cy);
     if (r.type === 'laser') g.fillText('手の光線', 36, cy);
+    if (r.type === 'photolib') g.fillText('写真ライブラリ', 36, cy);
     if (r.type === 'library') g.fillText('動画ライブラリ', 36, cy);
     if (r.type === 'room'){
       const nm = A.roomName ? A.roomName(A.curRoom) : '';
@@ -238,6 +242,7 @@ function placeMenu(mesh){
   if (mp && mp.pos.distanceTo(tmpP) < 2.5){
     mesh.position.copy(mp.pos);
     mesh.lookAt(tmpP);
+    mesh.visible = true;
     return true;
   }
   return false;
