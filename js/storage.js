@@ -161,17 +161,23 @@ A.buildPhotoMesh = d => {
   }
   m.userData.id = 'p' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
   m.userData.room = A.curRoom;      // 新しい写真は今の部屋に入れる
-  saveNew(m).catch(e => showErr('写真を保存できませんでした：' + (e.message || e)));
+  saveNew(m, d).catch(e => showErr('写真を保存できませんでした：' + (e.message || e)));
 };
 
-async function saveNew(m){
+async function saveNew(m, d){
   const u = m.userData;
   const photoCv = m.material.uniforms.map.value.image;
   const maskCv = m.material.uniforms.maskMap.value.image;
+  // 画質最優先：元の細かさのまま保存する（普通の写真は元のファイルそのまま、Colabのデータは劣化しない PNG）。
+  //   元の細かさがないもの（動画の最初のコマなど）は、表示している大きさを PNG で
+  const f = (d && d.full) || {};
+  const photo = f.photo || await toBlob(photoCv, 'image/png');
+  const mask = f.mask || await toBlob(maskCv, 'image/png');
   const rec = {
     id: u.id, room: u.room || A.curRoom,
-    photo: await toBlob(photoCv, 'image/png'),   // 画質最優先：劣化しない PNG で保存（前は JPEG 92%）
-    mask: await toBlob(maskCv, 'image/png'),
+    photo, mask,
+    photoW: f.photo ? f.w : photoCv.width, photoH: f.photo ? f.h : photoCv.height,   // 保存した写真の本当の大きさ
+    maskW: f.mask ? f.mw : maskCv.width, maskH: f.mask ? f.mh : maskCv.height,
     width: photoCv.width, height: photoCv.height,
     G: u.G, M: u.M, gw: u.gw, gh: u.gh,
     heads: u.headsColab ? u.heads : null,      // Colabで見つけた顔の範囲（横顔も分かる）
@@ -278,8 +284,15 @@ async function loadRoom(id, opening){
     for (const r of recs){
       if (id !== A.curRoom) break;                 // 途中でまた切り替えた
       try {
-        const src = await createImageBitmap(r.photo);
-        const mb = await createImageBitmap(r.mask);
+        // 元の細かさで保存してある写真は、表示に使う大きさに縮めながら開く（大きな画像をそのままメモリに広げない）
+        const fit = (blob, w, h, max) => {
+          if (!(w > max || h > max)) return createImageBitmap(blob);
+          const [rw, rh] = A.fitSize(w, h, max);
+          return createImageBitmap(blob, { resizeWidth: rw, resizeHeight: rh, resizeQuality: 'high' })
+            .catch(() => createImageBitmap(blob));
+        };
+        const src = await fit(r.photo, r.photoW, r.photoH, A.MAX_TEX);
+        const mb = await fit(r.mask, r.maskW, r.maskH, A.MAX_MASK);
         // 前の版で大きく保存した型紙も、今の大きさ（MAX_MASK）まで縮めて使う
         const [mw, mh] = A.fitSize(mb.width, mb.height, A.MAX_MASK);
         const maskCanvas = document.createElement('canvas');
