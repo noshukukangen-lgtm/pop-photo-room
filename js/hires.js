@@ -4,12 +4,15 @@
 //   1.4m より離れると、元の表示に戻して手放す。同時に元の細かさにするのは、近い順に2枚まで。
 //   長い辺は最大 4096：実物大の写真に顔を50cmまで近づけても、Quest 3 の画面の細かさとほぼ同じになる大きさ
 //   （これより大きくしても見た目はほぼ変わらず、メモリだけ増える）
+//   形も細かくする：Colabのデータなら、奥行きの格子を長い辺 512 → 1024、板の分割を 256 → 512 にして作り直す
+//   （髪の縁・指まわり・顔の凹凸がはっきりする。離れたら元の形に戻す）
 import * as THREE from 'three';
 
 const A = window.APP;
 const { photos, renderer, camera } = A;
 
 const NEAR = 1.0, FAR = 1.4, MAX_HI = 2;
+const SEG_HI = 512;          // 細かい形のときの板の分割（長い辺）
 const HI_MAX = Math.min(renderer.capabilities.maxTextureSize || 4096, 4096);
 
 // 写真の保存場所（storage.js と同じデータベース）
@@ -28,7 +31,7 @@ async function getRec(id){
   });
 }
 
-// 写真ごとの状態：{ lo: {map, mask}, hi: {map, mask} | null, none: 元の細かさがない }
+// 写真ごとの状態：{ lo: {map, mask, geo…}, hi: {map, mask, geo} | null, none: 元の細かさがない }
 const state = new Map();
 let loading = null;
 
@@ -61,6 +64,29 @@ async function openTex(blob, w, h, color){
   return tex;
 }
 
+// 形を細かくする：奥行きと切り抜きの格子を細かいものに替え、板の分割も増やして作り直す
+function shapeHi(m, rec){
+  const u = m.userData, g = m.geometry.parameters, aspect = g.width / g.height;
+  const segX = aspect >= 1 ? SEG_HI : Math.max(2, Math.round(SEG_HI * aspect));
+  const segY = aspect >= 1 ? Math.max(2, Math.round(SEG_HI / aspect)) : SEG_HI;
+  const geo = new THREE.PlaneGeometry(g.width, g.height, segX, segY);
+  const lo = { geo: m.geometry, G: u.G, M: u.M, B: u.B, gw: u.gw, gh: u.gh };
+  Object.assign(u, { G: rec.Ghi, M: rec.Mhi, gw: rec.gwHi, gh: rec.ghHi,
+                     B: A.computeBulge(rec.Mhi, rec.gwHi, rec.ghHi, g.height), smoothR: null, headMapsFor: null });
+  m.geometry = geo;
+  if (u.back) u.back.geometry = geo;
+  A.applyGeometry(m);
+  return { lo, geo };
+}
+function shapeLo(m, sh){
+  const u = m.userData;
+  Object.assign(u, { G: sh.lo.G, M: sh.lo.M, B: sh.lo.B, gw: sh.lo.gw, gh: sh.lo.gh, smoothR: null, headMapsFor: null });
+  m.geometry = sh.lo.geo;
+  if (u.back) u.back.geometry = sh.lo.geo;
+  A.applyGeometry(m);          // 細かくしていた間に変えた調整（飛び出し量など）も、元の形に反映する
+  sh.geo.dispose();
+}
+
 function setTex(m, t){
   for (const mat of [m.material, m.userData.back && m.userData.back.material]){
     if (!mat || !mat.uniforms) continue;
@@ -79,7 +105,8 @@ async function goHi(m){
   const big = (w, h, max) => w && h && Math.max(w, h) > max;
   const doPhoto = rec && big(rec.photoW, rec.photoH, A.MAX_TEX);
   const doMask = rec && big(rec.maskW, rec.maskH, A.MAX_MASK);
-  if (!doPhoto && !doMask){ st.none = true; return; }
+  const doShape = rec && rec.Ghi && rec.Mhi && rec.gwHi * rec.ghHi > u.gw * u.gh;
+  if (!doPhoto && !doMask && !doShape){ st.none = true; return; }
   const hi = {
     map: doPhoto ? await openTex(rec.photo, rec.photoW, rec.photoH, true) : null,
     mask: doMask ? await openTex(rec.mask, rec.maskW, rec.maskH, false) : null,
@@ -92,12 +119,20 @@ async function goHi(m){
   st.lo = { map: m.material.uniforms.map.value, mask: m.material.uniforms.maskMap.value };
   st.hi = hi;
   setTex(m, hi);
+  if (doShape){
+    try { hi.shape = shapeHi(m, rec); }
+    catch (e) { A.note('細かい形にできませんでした：' + (e.message || e)); }
+  }
 }
 
 function goLo(m){
   const st = state.get(m);
   if (!st || !st.hi) return;
   if (photos.includes(m) && !m.userData.video) setTex(m, st.lo);
+  if (st.hi.shape){
+    if (photos.includes(m)) shapeLo(m, st.hi.shape);
+    else st.hi.shape.lo.geo.dispose();
+  }
   st.hi.map && st.hi.map.dispose();
   st.hi.mask && st.hi.mask.dispose();
   st.hi = null;
@@ -110,6 +145,7 @@ function tick(){
     if (st.hi){
       const lo = st.lo;
       lo && lo.map && lo.map.dispose(); lo && lo.mask && lo.mask.dispose();
+      if (st.hi.shape) st.hi.shape.lo.geo.dispose();   // 細かい形は写真と一緒に手放されるので、元の形を手放す
     }
     state.delete(m);
   }
