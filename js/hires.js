@@ -4,15 +4,19 @@
 //   1.4m より離れると、元の表示に戻して手放す。同時に元の細かさにするのは、近い順に2枚まで。
 //   長い辺は最大 4096：実物大の写真に顔を50cmまで近づけても、Quest 3 の画面の細かさとほぼ同じになる大きさ
 //   （これより大きくしても見た目はほぼ変わらず、メモリだけ増える）
-//   形も細かくする：Colabのデータなら、奥行きの格子を長い辺 512 → 1024、板の分割を 256 → 512 にして作り直す
+//   形も細かくする：Colabのデータなら、奥行きの格子を長い辺 512 → 1024、板の分割を 256 → 384 にして作り直す
 //   （髪の縁・指まわり・顔の凹凸がはっきりする。離れたら元の形に戻す）
+//   重くならないように：形を細かくするのはいちばん近い1枚だけ（色は2枚まで）。後ろの影は元の形のまま。
+//   切り替えの重い作業は1フレームずつ分けて行い、カクッとしにくくする。
+//   調整パネル「近づいたら高画質」で「色と形」「色だけ」「OFF」を選べる
 import * as THREE from 'three';
 
 const A = window.APP;
 const { photos, renderer, camera } = A;
 
 const NEAR = 1.0, FAR = 1.4, MAX_HI = 2;
-const SEG_HI = 512;          // 細かい形のときの板の分割（長い辺）
+const SEG_HI = 384;          // 細かい形のときの板の分割（長い辺。ふだんは256）
+const MAX_SHAPE = 1;         // 形を細かくするのは、いちばん近い何枚まで
 const HI_MAX = Math.min(renderer.capabilities.maxTextureSize || 4096, 4096);
 
 // 写真の保存場所（storage.js と同じデータベース）
@@ -34,6 +38,8 @@ async function getRec(id){
 // 写真ごとの状態：{ lo: {map, mask, geo…}, hi: {map, mask, geo} | null, none: 元の細かさがない }
 const state = new Map();
 let loading = null;
+const nextFrame = () => new Promise(r => setTimeout(r, 40));   // 間に1〜2フレーム描かせてから続ける（VRの中では画面の requestAnimationFrame が止まるので setTimeout）
+const mode = () => A.settings.hires || 'on';
 
 // 写真の面の中で、自分の目にいちばん近い点までの距離
 const eye = new THREE.Vector3(), p = new THREE.Vector3();
@@ -58,6 +64,7 @@ async function openTex(blob, w, h, color){
   cv.width = bm.width; cv.height = bm.height;
   cv.getContext('2d').drawImage(bm, 0, 0);
   if (bm.close) bm.close();
+  await nextFrame();
   const tex = A.toTexture(cv, color);
   renderer.initTexture(tex);              // GPUに送る（送ったら元の画像は手放す）
   cv.width = cv.height = 1;
@@ -70,20 +77,21 @@ function shapeHi(m, rec){
   const segX = aspect >= 1 ? SEG_HI : Math.max(2, Math.round(SEG_HI * aspect));
   const segY = aspect >= 1 ? Math.max(2, Math.round(SEG_HI / aspect)) : SEG_HI;
   const geo = new THREE.PlaneGeometry(g.width, g.height, segX, segY);
-  const lo = { geo: m.geometry, G: u.G, M: u.M, B: u.B, gw: u.gw, gh: u.gh };
+  const lo = { geo: m.geometry, G: u.G, M: u.M, B: u.B, gw: u.gw, gh: u.gh, P: u.P, smoothR: u.smoothR,
+               depth: A.settings.depth, relief: A.settings.relief, inflate: A.settings.inflate, faceFit: A.settings.faceFit };
   Object.assign(u, { G: rec.Ghi, M: rec.Mhi, gw: rec.gwHi, gh: rec.ghHi,
                      B: A.computeBulge(rec.Mhi, rec.gwHi, rec.ghHi, g.height), smoothR: null, headMapsFor: null });
-  m.geometry = geo;
-  if (u.back) u.back.geometry = geo;
+  m.geometry = geo;                // 後ろの影（back）は元の形のまま（見えにくいので、細かくしても重くなるだけ）
   A.applyGeometry(m);
   return { lo, geo };
 }
 function shapeLo(m, sh){
-  const u = m.userData;
-  Object.assign(u, { G: sh.lo.G, M: sh.lo.M, B: sh.lo.B, gw: sh.lo.gw, gh: sh.lo.gh, smoothR: null, headMapsFor: null });
-  m.geometry = sh.lo.geo;
-  if (u.back) u.back.geometry = sh.lo.geo;
-  A.applyGeometry(m);          // 細かくしていた間に変えた調整（飛び出し量など）も、元の形に反映する
+  const u = m.userData, lo = sh.lo, s = A.settings;
+  Object.assign(u, { G: lo.G, M: lo.M, B: lo.B, gw: lo.gw, gh: lo.gh, P: lo.P, smoothR: lo.smoothR, headMapsFor: null });
+  m.geometry = lo.geo;
+  // 細かくしていた間に調整（飛び出し量など）を変えたときだけ、元の形を作り直す（変えていなければそのまま使えるので軽い）
+  if (lo.depth !== s.depth || lo.relief !== s.relief || lo.inflate !== s.inflate || lo.faceFit !== s.faceFit || lo.smoothR !== s.smooth)
+    A.applyGeometry(m);
   sh.geo.dispose();
 }
 
@@ -106,6 +114,7 @@ async function goHi(m){
   const doPhoto = rec && big(rec.photoW, rec.photoH, A.MAX_TEX);
   const doMask = rec && big(rec.maskW, rec.maskH, A.MAX_MASK);
   const doShape = rec && rec.Ghi && rec.Mhi && rec.gwHi * rec.ghHi > u.gw * u.gh;
+  st.canShape = !!doShape;
   if (!doPhoto && !doMask && !doShape){ st.none = true; return; }
   const hi = {
     map: doPhoto ? await openTex(rec.photo, rec.photoW, rec.photoH, true) : null,
@@ -119,9 +128,21 @@ async function goHi(m){
   st.lo = { map: m.material.uniforms.map.value, mask: m.material.uniforms.maskMap.value };
   st.hi = hi;
   setTex(m, hi);
-  if (doShape){
-    try { hi.shape = shapeHi(m, rec); }
-    catch (e) { A.note('細かい形にできませんでした：' + (e.message || e)); }
+  st.rec = doShape ? rec : null;       // 形は tick で、いちばん近い1枚だけ細かくする
+}
+
+// 形を細かくする・戻す（1フレームに1枚だけ）
+async function setShape(m, on){
+  const st = state.get(m);
+  if (!st || !st.hi) return;
+  if (on && !st.hi.shape && st.rec){
+    await nextFrame();
+    if (!photos.includes(m) || !st.hi) return;
+    try { st.hi.shape = shapeHi(m, st.rec); }
+    catch (e) { st.rec = null; A.note('細かい形にできませんでした：' + (e.message || e)); }
+  } else if (!on && st.hi.shape){
+    shapeLo(m, st.hi.shape);
+    st.hi.shape = null;
   }
 }
 
@@ -149,7 +170,7 @@ function tick(){
     }
     state.delete(m);
   }
-  if (!renderer.xr.isPresenting){
+  if (!renderer.xr.isPresenting || mode() === 'off'){
     for (const m of [...state.keys()]) goLo(m);
     return;
   }
@@ -171,6 +192,17 @@ function tick(){
   }
   for (const [m, st] of state) if (st.hi && !keep.has(m)) goLo(m);
   if (loading) return;
+  // 形を細かくするのは、いちばん近い1枚だけ（「色だけ」のときはしない）
+  const shapeOK = mode() === 'on';
+  const near = [...keep].filter(m => { const st = state.get(m); return st && st.hi && st.rec; }).slice(0, shapeOK ? MAX_SHAPE : 0);
+  for (const [m, st] of state){
+    if (!st.hi) continue;
+    const want = near.includes(m);
+    if (!!st.hi.shape !== want){
+      loading = setShape(m, want).catch(e => A.note('形の切り替えに失敗：' + (e.message || e))).finally(() => { loading = null; });
+      return;
+    }
+  }
   for (const m of keep){
     const st = state.get(m);
     if (st && (st.hi || st.none)) continue;
