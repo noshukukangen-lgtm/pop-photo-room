@@ -422,6 +422,7 @@ function buildPerson(d, info, rec){
   });
   if (rec){
     root.userData.id = rec.id;
+    root.userData.room = A.roomOf ? A.roomOf(rec) : 'r1';
     root.userData.rel = rec.rel;   // storage.js が部屋の目印に合わせて置き直すのに使う
     if (rec.flipped) setFlip(root, true);
     if (rec.rel) new THREE.Matrix4().fromArray(rec.rel).decompose(root.position, root.quaternion, root.scale);
@@ -492,7 +493,8 @@ async function loadPly(file, label){
   A.note(`${label}：${file.name}（${d.n.toLocaleString()} 個の玉${d.reduced ? `（${d.reduced.toLocaleString()} 個から軽くしました）` : ''}・高さ ${(info.h * 100).toFixed(0)}cm・色 ${d.rgbMode ? 'そのまま' : 'SH'}${info.head ? '・頭部' : ''}）`);
   const root = buildPerson(d, info, null);
   root.userData.id = 's' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
-  const rec = { id: root.userData.id, name: file.name, ply: new Blob([buf]), flipped: false,
+  root.userData.room = A.curRoom || 'r1';
+  const rec = { id: root.userData.id, room: root.userData.room, name: file.name, ply: new Blob([buf]), flipped: false,
                 rel: A.relOf ? A.relOf(root) : null, time: Date.now() };
   root.userData.rel = rec.rel;
   root.userData.saveKey = keyOf(root);
@@ -513,10 +515,11 @@ $('plys').addEventListener('change', async e => {
 
 // 動かした・反転した・消したら保存（2秒ごとに確認）
 const known = new Set();
-setInterval(async () => {
+let pSaving = null;
+async function savePeople(){
   if (!A.relOf || !A.canSaveRel) return;
   const can = A.canSaveRel();
-  for (const m of people){
+  for (const m of [...people]){
     const u = m.userData;
     if (!u.id || m.parent !== scene || !can) continue;   // つかんでいる間は保存しない
     const k = keyOf(m);
@@ -525,28 +528,57 @@ setInterval(async () => {
     try {
       const rec = await pGet(u.id);
       if (!rec) continue;
-      rec.rel = A.relOf(m); rec.flipped = !!u.flipped;
+      rec.rel = A.relOf(m); rec.flipped = !!u.flipped; rec.room = u.room || A.curRoom || 'r1';
       u.rel = rec.rel;
       await pPut(rec);
     } catch (e) {}
   }
   const ids = new Set(people.map(m => m.userData.id));
   for (const id of known) if (!ids.has(id)){ known.delete(id); pDel(id).catch(() => {}); }
-}, 2000);
+}
+A.savePeopleNow = () => {
+  if (!pSaving) pSaving = savePeople().finally(() => { pSaving = null; });
+  return pSaving;
+};
+setInterval(A.savePeopleNow, 2000);
 
-// ページを開いたら、保存してある立体人物を戻す
-(async () => {
+// ---------- 部屋の切り替え（storage.js から呼ばれる） ----------
+// 今の部屋の人を片付ける（保存からは消さない）。つかんでいる人（keep）は残す
+A.unloadPeople = keep => {
+  for (const m of [...people]) if (!keep.includes(m)){
+    known.delete(m.userData.id);
+    A.disposePerson(m);
+  }
+};
+// 部屋ごとの人数
+A.peopleRoomCounts = async () => {
+  const out = {};
+  for (const r of await pAll()){ const k = A.roomOf(r); out[k] = (out[k] || 0) + 1; }
+  return out;
+};
+// 部屋を消したとき、その部屋の人も保存から消す
+A.deletePeopleRoom = async id => {
+  for (const r of await pAll()) if (A.roomOf(r) === id) await pDel(r.id);
+};
+
+// 部屋の立体人物を戻す（ページを開いたとき・部屋を切り替えたとき）
+A.loadRoomPeople = async id => {
   let recs = [];
-  try { recs = await pAll(); } catch (e) { return; }
+  try { recs = (await pAll()).filter(r => A.roomOf(r) === id); } catch (e) { return; }
   if (!recs.length) return;
   recs.sort((a, b) => a.time - b.time);
+  let n = 0;
   for (const r of recs){
+    if (id !== A.curRoom) break;
+    if (people.some(m => m.userData.id === r.id)) continue;
     try {
       const d = parsePly(await r.ply.arrayBuffer());
       const info = normalize(d);
       buildPerson(d, info, r);
       known.add(r.id);
+      n++;
     } catch (e) { showErr('戻せない立体人物がありました：' + (e.message || e)); }
   }
-  A.note(`保存から立体人物 ${people.length} 人を戻しました`);
-})();
+  A.note(`「${A.roomName ? A.roomName(id) : ''}」：保存から立体人物 ${n} 人を戻しました`);
+};
+A.loadRoomPeople(A.curRoom || 'r1');
