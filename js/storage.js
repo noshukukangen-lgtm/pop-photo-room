@@ -170,7 +170,7 @@ async function saveNew(m){
   const maskCv = m.material.uniforms.maskMap.value.image;
   const rec = {
     id: u.id, room: u.room || A.curRoom,
-    photo: await toBlob(photoCv, 'image/jpeg', 0.92),
+    photo: await toBlob(photoCv, 'image/png'),   // 画質最優先：劣化しない PNG で保存（前は JPEG 92%）
     mask: await toBlob(maskCv, 'image/png'),
     width: photoCv.width, height: photoCv.height,
     G: u.G, M: u.M, gw: u.gw, gh: u.gh,
