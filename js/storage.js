@@ -180,6 +180,8 @@ async function saveNew(m, d){
     maskW: f.mask ? f.mw : maskCv.width, maskH: f.mask ? f.mh : maskCv.height,
     width: photoCv.width, height: photoCv.height,
     G: u.G, M: u.M, gw: u.gw, gh: u.gh,
+    // 近づいたときの細かい形用の奥行き（長い辺1024。Colabのデータのときだけ）
+    Ghi: f.hiG || null, Mhi: f.hiM || null, gwHi: f.hiW || 0, ghHi: f.hiH || 0,
     heads: u.headsColab ? u.heads : null,      // Colabで見つけた顔の範囲（横顔も分かる）
     cut: !!u.cut, pinned: !!u.pinned, rel: relOf(m), userScale: u.userScale || null, time: Date.now(),
   };
