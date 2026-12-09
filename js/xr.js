@@ -25,7 +25,7 @@ const PW = 1024, HEAD = 110, TABH = 92, ROWH = 80;
 const PAGE_KEY = 'popPhotoPanelPage';
 const PAGES = [
   { name:'部屋', rows:[{ type:'room' }, { type:'photolib' }, { type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'clear' }] },
-  { name:'写真', keys:['depth', 'relief', 'smooth', 'inflate', 'faceFit', 'tear', 'thresh', 'depthCut', 'back'] },
+  { name:'写真', keys:['hires', 'depth', 'relief', 'smooth', 'inflate', 'faceFit', 'tear', 'thresh', 'depthCut', 'back'] },
   { name:'動画・動き', keys:['vidBright', 'vidGamma', 'vidSat', 'follow', 'idle'] },
   { name:'手・表示', keys:['handCut', 'handHole', 'handWide', 'handLen', 'bodyHole', 'fade', 'snap'] },
 ];
