@@ -62,10 +62,10 @@ renderer.render = (scene, cam) => { update(); origRender(scene, cam); };
 //     上下に揺れてから、横を通り抜けて後ろへ回り、また向こうから戻ってくる（ずっとくり返す）
 //   ・誰かが正面で止まっている間は、列の全員が止まって待つ（じっくり見られるように）
 //   ・道の場所は、始めたときに立っていた場所と向きで決めて覚えておく。自分が動き回っても道は動かない
-//   ・歩く速さ・前で止まる時間・揺れの速さは調整パネルで変えられる
+//   ・歩く速さ・前で止まる時間・揺れの速さ・揺れの高さは調整パネルで変えられる
+//   ・「歩くのを一時停止」で列の歩きだけ止められる（正面の人の揺れは止まらない。止まる時間も数えない）
 //   ・OFF にする・VRを出ると、全員元の場所に戻る。歩いている写真をつかむと、その写真だけ列から抜ける
 // =====================================================================
-const BOB_AMP = 0.05;          // 止まったときの揺れの大きさ（m）
 const STOP_DIST = 1.0;         // 自分の前で止まる距離（m）
 const SPACING = 1.2;           // 列の間隔（m）
 let parade = null, xrStart = 0, anchor = null;   // anchor：道の場所（始めたときの立ち位置と向き）。OFF にするかVRを出るまで変えない
@@ -147,7 +147,9 @@ function updateParade(){
   const now = performance.now();
   const dt = Math.min(0.1, (now - parade.last) / 1000);
   parade.last = now;
-  if (now >= parade.stopUntil){
+  const paused = settings.paradePause === 'on';
+  if (paused) parade.stopUntil += dt * 1000;                  // 一時停止中は、止まる時間も数えない
+  else if (now >= parade.stopUntil){
     if (parade.stopping){ parade.stopping = null; parade.dist += 0.02; }   // 止まっていた人を少し動かしてから歩き出す
     const prev = parade.dist;
     parade.dist += settings.walkSpd * dt;
@@ -172,8 +174,8 @@ function updateParade(){
     pPt.copy(parade.head).addScaledVector(parade.right, lp.x).addScaledVector(parade.fwd, lp.z);
     let y = e.y;
     if (e === parade.stopping){
-      if (settings.bobSpd > 0) y += BOB_AMP * Math.sin(t * Math.PI * 2 * settings.bobSpd);
-    } else if (!parade.stopping) {
+      if (settings.bobSpd > 0) y += settings.bobAmp * Math.sin(t * Math.PI * 2 * settings.bobSpd);
+    } else if (!parade.stopping && !paused) {
       y += 0.015 * Math.abs(Math.sin(t * Math.PI * 1.8));      // 歩いているときの小さな弾み
     }
     const L = e.m.userData.layout;
