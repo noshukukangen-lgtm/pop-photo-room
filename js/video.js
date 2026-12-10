@@ -3,7 +3,7 @@
 //   ・切り抜きは動画そのものの透明度を使う
 //   ・動画はこのブラウザの中に保存し、次に開いたときも動く（ネットには上がりません）
 //   ・名前に「vr180」が入った動画（左に左目・右に右目）は、自分を囲む半球に左右の目それぞれ映す
-//     （撮ったときのカメラ位置から見る形。つかんで動かすことはできない。音も出す）
+//     （撮ったときのカメラ位置から見る形。何もない所をつまむと、向き・大きさ・距離感を直せる。音も出す）
 //   ・「〜_vr180_packed.mp4」は型紙つきの普通の動画：上 2/3 が映像、下 1/3 が型紙（白＝人、黒＝背景）。
 //     透明な動画より軽いので、元の画質のまま流せる
 //   ・「〜_3d.mp4」（ループ動画・AI動画）は、上 2/3 が映像、下 1/3 の左 2/3 が切り抜き、右 1/3 の上が奥行き・下がふくらみ。
@@ -508,9 +508,10 @@ renderer.render = (scene, cam) => {
     vr.group.position.copy(vrPos);
     if (vr.needYaw && renderer.xr.isPresenting){
       A.camera.getWorldDirection(vrFwd);
-      vr.group.rotation.y = Math.atan2(-vrFwd.x, -vrFwd.z);
+      vr.baseYaw = Math.atan2(-vrFwd.x, -vrFwd.z);
       vr.needYaw = false;
     }
+    applyVRAdj();
   }
   origRender(scene, cam);
 };
@@ -581,3 +582,149 @@ $('videos').addEventListener('change', async e => {
   e.target.value = '';
   if (A.onVideosLoaded) A.onVideosLoaded(files.length);
 });
+
+// =====================================================================
+// VR180 の向き・大きさ・距離感を、つかんで直す（よくあるVRプレイヤーと同じ感じ）
+//   ・何もない所をつまむ（コントローラーはトリガーかグリップ）と、映像をつかめる
+//       手を動かした方へ映像が回る（上下・左右）。手首をひねると傾き（水平）が直る
+//       つかんだまま手を前に押すと遠くに、手前に引くと近くに見える（左右の目の映像のずれを変える）
+//   ・両手でつかんで広げる・縮めると、映像が大きく・小さくなる
+//   ・コントローラーなら、つかんだままスティック上下で距離感、左右で大きさ
+//   ・直した向き・大きさ・距離感は動画ごとに覚えておき、次に出したときもそのまま
+//   ・調整パネル「部屋」→「VR180の向き・距離感」の「元に戻す」で最初の状態に戻る
+// =====================================================================
+const ADJ_KEY = 'popVR180Adj';
+const readAdj = () => { try { return JSON.parse(localStorage.getItem(ADJ_KEY) || '{}'); } catch (e) { return {}; } };
+const SEP_MAX = 0.06, S_MIN = 0.5, S_MAX = 2.5;
+const yq = new THREE.Quaternion(), YAXIS = new THREE.Vector3(0, 1, 0);
+function adjOf(){
+  if (!vr) return null;
+  if (!vr.adj){
+    const a = vr.libId && readAdj()[vr.libId];
+    vr.adj = {
+      q: a && a.q ? new THREE.Quaternion().fromArray(a.q) : new THREE.Quaternion(),
+      sep: a && Number.isFinite(a.sep) ? a.sep : 0,
+      scale: a && Number.isFinite(a.scale) ? a.scale : 1,
+    };
+  }
+  return vr.adj;
+}
+function saveAdj(){
+  if (!vr || !vr.libId || !vr.adj) return;
+  const all = readAdj();
+  all[vr.libId] = { q: vr.adj.q.toArray().map(v => +v.toFixed(5)), sep: +vr.adj.sep.toFixed(4), scale: +vr.adj.scale.toFixed(3) };
+  try { localStorage.setItem(ADJ_KEY, JSON.stringify(all)); } catch (e) {}
+}
+function applyVRAdj(){
+  const a = adjOf();
+  yq.setFromAxisAngle(YAXIS, vr.baseYaw || 0);
+  vr.group.quaternion.copy(yq).multiply(a.q);
+  // 大きさ：正面方向はそのまま、上下左右を広げる（真ん中ほど大きく見える）
+  vr.group.scale.set(a.scale, a.scale, 1);
+  // 距離感：左目の映像を左へ、右目の映像を右へずらすと遠くに見える（逆だと近く）
+  const [L, R] = vr.group.children;
+  if (L) L.rotation.y = a.sep;
+  if (R) R.rotation.y = -a.sep;
+}
+A.resetVR180 = () => {
+  if (!vr) return false;
+  vr.adj = { q: new THREE.Quaternion(), sep: 0, scale: 1 };
+  saveAdj();
+  return true;
+};
+A.hasVR180 = () => !!vr;
+
+const ctrls = [0, 1].map(i => renderer.xr.getController(i));
+const gHead = new THREE.Vector3(), gP = new THREE.Vector3(), gD = new THREE.Vector3(), gQ = new THREE.Quaternion();
+const grabs = [null, null];
+let two = null, panelWasOpen = false;
+function handState(i, out){
+  const c = ctrls[i];
+  A.camera.getWorldPosition(gHead);
+  c.getWorldPosition(gP);
+  c.getWorldQuaternion(gQ);
+  gD.subVectors(gP, gHead);
+  const r = gD.length();
+  if (r < 1e-3) return null;
+  out.dir = (out.dir || new THREE.Vector3()).copy(gD).divideScalar(r);
+  out.r = r;
+  out.q = (out.q || new THREE.Quaternion()).copy(gQ);
+  out.p = (out.p || new THREE.Vector3()).copy(gP);
+  return out;
+}
+function startGrab(i){
+  if (!vr || !renderer.xr.isPresenting || grabs[i]) return;
+  if (panelWasOpen || (A.panelOpen && A.panelOpen())) return;   // メニューを押した（閉じた）ときはつかまない
+  const c = ctrls[i];
+  if (c.userData.held || c.userData.scaler) return;
+  const a = adjOf();
+  const h = handState(i, {});
+  if (!h) return;
+  grabs[i] = { h0: h, q0: a.q.clone(), sep0: a.sep };
+  const o = grabs[1 - i];
+  if (o){
+    const h2 = handState(1 - i, {});
+    two = { d0: Math.max(0.05, h.p.distanceTo(h2.p)), s0: a.scale };
+  }
+}
+function endGrab(i){
+  if (!grabs[i]) return;
+  grabs[i] = null;
+  two = null;
+  // 残った手で続けるときは、今の状態からやり直す
+  const o = 1 - i;
+  if (grabs[o]){ grabs[o] = null; startGrab(o); }
+  saveAdj();
+}
+ctrls.forEach((c, i) => {
+  // 写真やメニューをつかまなかったときだけ、映像をつかむ（xr.js の処理のあとに動く）
+  c.addEventListener('selectstart', () => startGrab(i));
+  c.addEventListener('selectend', () => endGrab(i));
+  c.addEventListener('squeezestart', () => startGrab(i));
+  c.addEventListener('squeezeend', () => endGrab(i));
+});
+renderer.xr.addEventListener('sessionend', () => { grabs[0] = grabs[1] = null; two = null; saveAdj(); });
+
+const sw = new THREE.Quaternion(), tw = new THREE.Quaternion(), dq = new THREE.Quaternion(), iq = new THREE.Quaternion();
+const cur = {};
+function updateGrab(){
+  if (!vr){ grabs[0] = grabs[1] = null; two = null; return; }
+  const a = adjOf();
+  if (grabs[0] && grabs[1] && two){
+    const h0 = handState(0, {}), h1 = handState(1, {});
+    if (h0 && h1) a.scale = Math.min(S_MAX, Math.max(S_MIN, two.s0 * h0.p.distanceTo(h1.p) / two.d0));
+    return;
+  }
+  const i = grabs[0] ? 0 : grabs[1] ? 1 : -1;
+  if (i < 0) return;
+  const g = grabs[i];
+  const h = handState(i, cur);
+  if (!h) return;
+  // 上下・左右：頭から見た手の向きの変化と同じだけ映像を回す（つかんだ所が手についてくる）
+  sw.setFromUnitVectors(g.h0.dir, h.dir);
+  // 傾き：手首のひねり（見ている方向を軸にした回転）だけを取り出す
+  dq.copy(h.q).multiply(iq.copy(g.h0.q).invert());
+  const proj = dq.x * h.dir.x + dq.y * h.dir.y + dq.z * h.dir.z;
+  tw.set(h.dir.x * proj, h.dir.y * proj, h.dir.z * proj, dq.w);
+  if (tw.lengthSq() < 1e-8) tw.identity(); else tw.normalize();
+  // 映像の向き（自分の正面を基準にした回転）＝ 基準の逆 × ひねり × 振り × つかんだときの向き
+  yq.setFromAxisAngle(YAXIS, vr.baseYaw || 0);
+  const world = new THREE.Quaternion().copy(yq).multiply(g.q0);
+  world.premultiply(sw).premultiply(tw);
+  a.q.copy(yq.invert()).multiply(world).normalize();
+  // 距離感：手を前に押すと遠く、引くと近く（10cmで約2°）
+  let sep = g.sep0 + (h.r - g.h0.r) * 0.35;
+  // コントローラーのスティック：上下で距離感、左右で大きさ
+  const gp = ctrls[i].userData.gamepad;
+  if (gp && gp.axes.length >= 4){
+    g.sep0 += -gp.axes[3] * 0.0008; sep += -gp.axes[3] * 0.0008;
+    a.scale = Math.min(S_MAX, Math.max(S_MIN, a.scale * (1 + gp.axes[2] * 0.01)));
+  }
+  a.sep = Math.min(SEP_MAX, Math.max(-SEP_MAX, sep));
+}
+const origRender2 = renderer.render;
+renderer.render = (scene, cam) => {
+  if (grabs[0] || grabs[1]) updateGrab();
+  origRender2(scene, cam);
+  panelWasOpen = !!(A.panelOpen && A.panelOpen());   // 次のつまみが来たとき、その直前にメニューが出ていたかを見るため
+};
