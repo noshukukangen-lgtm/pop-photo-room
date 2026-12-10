@@ -26,7 +26,7 @@ const PAGE_KEY = 'popPhotoPanelPage';
 const PAGES = [
   { name:'部屋', rows:[{ type:'room' }, { type:'photolib' }, { type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'vr180' }, { type:'clear' }, { type:'exit' }] },
   { name:'写真', keys:['hires', 'depth', 'relief', 'smooth', 'inflate', 'faceFit', 'tear', 'thresh', 'depthCut', 'back'] },
-  { name:'動画・動き', keys:['vidBright', 'vidGamma', 'vidSat', 'follow', 'idle'] },
+  { name:'動画・動き', keys:['vidBright', 'vidGamma', 'vidSat', 'follow', 'idle', 'parade', 'walkSpd', 'stopSec', 'bobSpd'] },
   { name:'手・表示', keys:['handCut', 'handHole', 'handWide', 'handLen', 'bodyHole', 'fade', 'snap'] },
 ];
 // どのページにも入っていない項目（あとで増えたもの）は、最後のページに入れる
