@@ -298,9 +298,9 @@ function buzz(c, power = 0.6, ms = 60){
 
 // ===== 写真に直接触れてつかむ =====
 //   素手：親指と人差し指の先の真ん中（つまんだ所）、コントローラー：握っている所。
-//   そこから写真の面まで（表・裏どちらからでも）6cm 以内なら「触れている」とみなす。
+//   そこから写真の面まで（表・裏どちらからでも）10cm 以内なら「触れている」とみなす。
 //   もう片方の手で持っている写真にも触れられる（両手で持って拡大縮小するため）
-const TOUCH = 0.06;
+const TOUCH = 0.10;
 const touchRay = new THREE.Raycaster(), touchN = new THREE.Vector3(), touchQ = new THREE.Quaternion(),
       touchP = new THREE.Vector3(), touchC = new THREE.Vector3();
 function touchPoint(i, out){
