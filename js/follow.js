@@ -55,3 +55,140 @@ function update(){
 // 毎フレーム、描く直前に向きを更新する
 const origRender = renderer.render.bind(renderer);
 renderer.render = (scene, cam) => { update(); origRender(scene, cam); };
+
+// =====================================================================
+// 写真が歩いてくる（調整パネル「動画・動き」→「写真が歩いてくる」）
+//   ・部屋の写真が全員、1つの輪になった道を順番に歩く。向こうから近づいてきて、自分の正面 1m で止まり、
+//     上下に揺れてから、横を通り抜けて後ろへ回り、また向こうから戻ってくる（ずっとくり返す）
+//   ・誰かが正面で止まっている間は、列の全員が止まって待つ（じっくり見られるように）
+//   ・道の場所は、始めたときに立っていた場所と向きで決めて覚えておく。自分が動き回っても道は動かない
+//   ・歩く速さ・前で止まる時間・揺れの速さは調整パネルで変えられる
+//   ・OFF にする・VRを出ると、全員元の場所に戻る。歩いている写真をつかむと、その写真だけ列から抜ける
+// =====================================================================
+const BOB_AMP = 0.05;          // 止まったときの揺れの大きさ（m）
+const STOP_DIST = 1.0;         // 自分の前で止まる距離（m）
+const SPACING = 1.2;           // 列の間隔（m）
+let parade = null, xrStart = 0, anchor = null;   // anchor：道の場所（始めたときの立ち位置と向き）。OFF にするかVRを出るまで変えない
+const pHead = new THREE.Vector3(), pFwd = new THREE.Vector3(), pPt = new THREE.Vector3();
+
+// 道（自分から見て x＝右、z＝前）。最初の点が「止まる場所」。k で道全体を大きくする（写真が多いとき）
+function makeLoop(k){
+  const P = (x, z) => new THREE.Vector3(x, 0, z);
+  return new THREE.CatmullRomCurve3([
+    P(0, STOP_DIST),           // 正面で止まる
+    P(0.7, 0.15),              // 右横をすれ違う
+    P(1.0 * k, -1.3 * k),      // 右うしろ
+    P(0, -2.4 * k),            // うしろ
+    P(-2.2 * k, -0.8 * k),     // 左
+    P(-2.4 * k, 2.0 * k),      // 左前
+    P(-1.0 * k, 3.6 * k),      // 遠く
+    P(0, 3.2 * k),             // 正面の遠く
+    P(0, STOP_DIST + 1.0),     // まっすぐ近づいてくる
+  ], true, 'centripetal');
+}
+function members(){
+  return photos.filter(m => m.parent === A.scene && m.userData.layout);
+}
+function startParade(){
+  const list = members();
+  if (!list.length) return;
+  if (!anchor){
+    camera.getWorldPosition(pHead);
+    camera.getWorldDirection(pFwd);
+    pFwd.y = 0;
+    if (pFwd.lengthSq() < 1e-4) pFwd.set(0, 0, -1);
+    pFwd.normalize();
+    anchor = { head: pHead.clone(), fwd: pFwd.clone(), right: new THREE.Vector3().crossVectors(pFwd, Y).normalize() };
+  }
+  pHead.copy(anchor.head);
+  let curve = makeLoop(1);
+  const need = list.length * SPACING;
+  if (curve.getLength() < need) curve = makeLoop(need / curve.getLength());
+  const len = curve.getLength();
+  const gap = len / list.length;
+  parade = {
+    head: anchor.head, fwd: anchor.fwd, right: anchor.right, curve, len,
+    dist: 0, stopUntil: 0, stopping: null, last: performance.now(),
+    list: list.map((m, i) => {
+      const L = m.userData.layout, s = m.userData.userScale || L.s;
+      const y = (L.fullBody && A.floorY !== null) ? A.floorY - s * L.bottom : pHead.y + 0.15 - s * L.top;
+      // 1人目は最初から正面で止まる。ほかの人は道の後ろの方に並ぶ
+      return { m, off: (len - i * gap) % len, s, y, orig: { p: m.position.clone(), q: m.quaternion.clone(), sc: m.scale.clone() } };
+    }),
+  };
+  // 最初の1人は正面で止まって揺れるところから
+  if (settings.stopSec > 0){ parade.stopping = parade.list[0]; parade.stopUntil = performance.now() + settings.stopSec * 1000; }
+}
+function endParade(restore){
+  if (!parade) return;
+  if (restore) for (const e of parade.list){
+    if (!photos.includes(e.m) || e.m.parent !== A.scene) continue;
+    e.m.position.copy(e.orig.p); e.m.quaternion.copy(e.orig.q); e.m.scale.copy(e.orig.sc);
+    e.m.userData.baseQ = null;
+  }
+  parade = null;
+}
+const posOf = (e, d) => (((d + e.off) % parade.len) + parade.len) % parade.len;
+function updateParade(){
+  const on = settings.parade === 'on' && renderer.xr.isPresenting && !(A.isSwitchingRoom && A.isSwitchingRoom());
+  if (!on){
+    if (parade) endParade(true);
+    if (settings.parade !== 'on' || !renderer.xr.isPresenting) anchor = null;
+    return;
+  }
+  if (!parade){
+    if (performance.now() - xrStart > 2000) startParade();   // VRに入ってすぐの並べ直しが終わってから
+    return;
+  }
+  // つかまれた・消された写真は列から抜ける（つかんだ写真は、離した場所にそのまま残る）
+  parade.list = parade.list.filter(e => photos.includes(e.m) && e.m.parent === A.scene);
+  if (parade.stopping && !parade.list.includes(parade.stopping)){ parade.stopping = null; parade.stopUntil = 0; }
+  if (!parade.list.length){ parade = null; return; }
+  const now = performance.now();
+  const dt = Math.min(0.1, (now - parade.last) / 1000);
+  parade.last = now;
+  if (now >= parade.stopUntil){
+    if (parade.stopping){ parade.stopping = null; parade.dist += 0.02; }   // 止まっていた人を少し動かしてから歩き出す
+    const prev = parade.dist;
+    parade.dist += settings.walkSpd * dt;
+    // 誰かが「止まる場所」を通り過ぎたら、ちょうどそこで止める
+    if (settings.stopSec > 0){
+      for (const e of parade.list){
+        const a = posOf(e, prev), b = posOf(e, parade.dist);
+        if (b < a){                                  // 一周して道の始まり（＝止まる場所）を越えた
+          parade.dist -= b;
+          parade.stopping = e;
+          parade.stopUntil = now + settings.stopSec * 1000;
+          break;
+        }
+      }
+    }
+  }
+  camera.getWorldPosition(pHead);
+  const t = now / 1000;
+  for (const e of parade.list){
+    const u = posOf(e, parade.dist) / parade.len;
+    const lp = parade.curve.getPointAt(u);
+    pPt.copy(parade.head).addScaledVector(parade.right, lp.x).addScaledVector(parade.fwd, lp.z);
+    let y = e.y;
+    if (e === parade.stopping){
+      if (settings.bobSpd > 0) y += BOB_AMP * Math.sin(t * Math.PI * 2 * settings.bobSpd);
+    } else if (!parade.stopping) {
+      y += 0.015 * Math.abs(Math.sin(t * Math.PI * 1.8));      // 歩いているときの小さな弾み
+    }
+    const L = e.m.userData.layout;
+    e.m.scale.setScalar(e.s);
+    e.m.position.set(pPt.x, y, pPt.z);
+    e.m.lookAt(pHead.x, y, pHead.z);                          // いつも自分の方を向く
+    e.m.translateX(-e.s * L.cx);
+  }
+}
+renderer.xr.addEventListener('sessionstart', () => { xrStart = performance.now(); });
+renderer.xr.addEventListener('sessionend', () => { endParade(true); anchor = null; });
+// 並べ直したときは、並べ直した場所を新しい「元の場所」にして歩き直す（道の場所は変えない）
+//   歩いている途中で写真を足したときも、「並べ直す」を押せば列に入る
+const origArrangeP = A.arrangeAround;
+A.arrangeAround = (...args) => { const was = !!parade; endParade(was); origArrangeP(...args); };
+// OFF にしたときに全員元に戻るよう、設定を変えたらすぐ確かめる
+const origRender2 = renderer.render;
+renderer.render = (scene, cam) => { updateParade(); origRender2(scene, cam); };
