@@ -24,7 +24,7 @@ A.setLaser = on => {
 const PW = 1024, HEAD = 110, TABH = 92, ROWH = 80;
 const PAGE_KEY = 'popPhotoPanelPage';
 const PAGES = [
-  { name:'部屋', rows:[{ type:'room' }, { type:'photolib' }, { type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'clear' }] },
+  { name:'部屋', rows:[{ type:'room' }, { type:'photolib' }, { type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'clear' }, { type:'exit' }] },
   { name:'写真', keys:['hires', 'depth', 'relief', 'smooth', 'inflate', 'faceFit', 'tear', 'thresh', 'depthCut', 'back'] },
   { name:'動画・動き', keys:['vidBright', 'vidGamma', 'vidSat', 'follow', 'idle'] },
   { name:'手・表示', keys:['handCut', 'handHole', 'handWide', 'handLen', 'bodyHole', 'fade', 'snap'] },
@@ -118,6 +118,13 @@ function rowButtons(r, i){
   else if (r.type === 'arrange') list = [
     { x0:660, x1:1000, y0, y1, text:'取り囲む', act:() => { A.arrangeAround(); A.drawPanel(); } },
   ];
+  else if (r.type === 'exit') list = [
+    { x0:660, x1:1000, y0, y1, text:'VRを出る', act:() => {
+      panel.visible = false;
+      const s = renderer.xr.getSession && renderer.xr.getSession();
+      if (s) s.end().catch(() => {});
+    }},
+  ];
   else if (r.type === 'clear'){
     const armed = performance.now() - clearArmed < 3000;
     list = [
@@ -199,6 +206,7 @@ A.drawPanel = () => {
       g.fillText(nm.length > 11 ? nm.slice(0, 10) + '…' : nm, 132, cy);
     }
     if (r.type === 'arrange') g.fillText('並べ直す', 36, cy);
+    if (r.type === 'exit') g.fillText('VRモードを終わる', 36, cy);
     if (r.type === 'clear') g.fillText(`この部屋 ${photos.length} 枚` + ((A.people || []).length ? `・人物 ${A.people.length}` : ''), 36, cy);
     if (r.type === 'num'){
       g.textAlign = 'right'; g.fillStyle = '#7cf'; g.font = 'bold 38px sans-serif';
@@ -234,17 +242,9 @@ A.showPanelAt = (mesh, like) => {
   mesh.visible = true;
 };
 A.uiPanels = [];   // ほかのパネル：{ mesh, click(uv), hover(uv) → ボタンのid, draw(), close() }
-// 自分で動かしたメニューは、近くにいれば次も同じ場所に出す（こっちを向けて）
+// メニューは開くたびに、いつも目の前に出す（見失わないように）。開いたあとは上の帯をつかんで動かせる
 A.menuPose = null;
 function placeMenu(mesh){
-  camera.getWorldPosition(tmpP);
-  const mp = A.menuPose;
-  if (mp && mp.pos.distanceTo(tmpP) < 2.5){
-    mesh.position.copy(mp.pos);
-    mesh.lookAt(tmpP);
-    mesh.visible = true;
-    return true;
-  }
   return false;
 }
 A.placeMenu = placeMenu;
