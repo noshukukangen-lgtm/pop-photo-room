@@ -24,7 +24,7 @@ A.setLaser = on => {
 const PW = 1024, HEAD = 110, TABH = 92, ROWH = 80;
 const PAGE_KEY = 'popPhotoPanelPage';
 const PAGES = [
-  { name:'部屋', rows:[{ type:'room' }, { type:'photolib' }, { type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'clear' }, { type:'exit' }] },
+  { name:'部屋', rows:[{ type:'room' }, { type:'photolib' }, { type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'vr180' }, { type:'clear' }, { type:'exit' }] },
   { name:'写真', keys:['hires', 'depth', 'relief', 'smooth', 'inflate', 'faceFit', 'tear', 'thresh', 'depthCut', 'back'] },
   { name:'動画・動き', keys:['vidBright', 'vidGamma', 'vidSat', 'follow', 'idle'] },
   { name:'手・表示', keys:['handCut', 'handHole', 'handWide', 'handLen', 'bodyHole', 'fade', 'snap'] },
@@ -118,6 +118,11 @@ function rowButtons(r, i){
   else if (r.type === 'arrange') list = [
     { x0:660, x1:1000, y0, y1, text:'取り囲む', act:() => { A.arrangeAround(); A.drawPanel(); } },
   ];
+  else if (r.type === 'vr180') list = [
+    { x0:660, x1:1000, y0, y1, text:'元に戻す', act:() => {
+      A.note(A.resetVR180 && A.resetVR180() ? 'VR180の向き・大きさ・距離感を元に戻しました' : 'VR180の動画が出ていません');
+    }},
+  ];
   else if (r.type === 'exit') list = [
     { x0:660, x1:1000, y0, y1, text:'VRを出る', act:() => {
       panel.visible = false;
@@ -207,6 +212,7 @@ A.drawPanel = () => {
     }
     if (r.type === 'arrange') g.fillText('並べ直す', 36, cy);
     if (r.type === 'exit') g.fillText('VRモードを終わる', 36, cy);
+    if (r.type === 'vr180') g.fillText('VR180の向き・距離感', 36, cy);
     if (r.type === 'clear') g.fillText(`この部屋 ${photos.length} 枚` + ((A.people || []).length ? `・人物 ${A.people.length}` : ''), 36, cy);
     if (r.type === 'num'){
       g.textAlign = 'right'; g.fillStyle = '#7cf'; g.font = 'bold 38px sans-serif';
@@ -248,6 +254,8 @@ function placeMenu(mesh){
   return false;
 }
 A.placeMenu = placeMenu;
+// メニューが出ているか（出ている間は、何もない所をつまんでもVR180の映像をつかまない）
+A.panelOpen = () => panel.visible || A.uiPanels.some(p => p.mesh.visible);
 function togglePanel(){
   if (panel.visible){ panel.visible = false; return; }
   if (placeMenu(panel)){ A.drawPanel(); panel.visible = true; return; }
