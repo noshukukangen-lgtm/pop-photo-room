@@ -256,8 +256,19 @@ function placeMenu(mesh){
 A.placeMenu = placeMenu;
 // メニューが出ているか（出ている間は、何もない所をつまんでもVR180の映像をつかまない）
 A.panelOpen = () => panel.visible || A.uiPanels.some(p => p.mesh.visible);
+// パネルが今、自分から見えているか（正面の左右およそ40°以内・3m以内）
+const viewV = new THREE.Vector3(), viewD = new THREE.Vector3(), viewE = new THREE.Vector3();
+function inView(mesh){
+  camera.getWorldPosition(viewE);
+  camera.getWorldDirection(viewD);
+  viewV.copy(mesh.position).sub(viewE);
+  const d = viewV.length();
+  return d < 3 && viewV.normalize().dot(viewD) > Math.cos(40 * Math.PI / 180);
+}
+A.inView = inView;
 function togglePanel(){
-  if (panel.visible){ panel.visible = false; return; }
+  // 見えているときだけ閉じる。出ているのに見えない所にあるときは、目の前に呼び戻す
+  if (panel.visible && inView(panel)){ panel.visible = false; return; }
   if (placeMenu(panel)){ A.drawPanel(); panel.visible = true; return; }
   camera.getWorldPosition(tmpP);
   camera.getWorldDirection(tmpDir);
@@ -712,7 +723,12 @@ drawLaserBtn();
 
 const gearState = { armed: true };
 function toggleMenus(){
-  if (A.uiPanels.some(p => p.mesh.visible)) A.uiPanels.forEach(p => p.close());   // ほかのパネルが出ていれば閉じる
+  const open = A.uiPanels.filter(p => p.mesh.visible);
+  if (open.length){
+    // ほかのパネル（ライブラリなど）が見えていれば閉じる。見えない所にあれば目の前に呼び戻す
+    if (open.some(p => inView(p.mesh))) A.uiPanels.forEach(p => p.close());
+    else open.forEach(p => { A.showPanelAt(p.mesh); if (p.draw) p.draw(); });
+  }
   else togglePanel();
 }
 function updateHandMenu(){
