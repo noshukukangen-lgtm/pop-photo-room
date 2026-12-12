@@ -111,7 +111,7 @@ function startParade(){
     dist: 0, stopUntil: 0, stopping: null, last: performance.now(),
     list: list.map((m, i) => {
       const L = m.userData.layout, s = m.userData.userScale || L.s;
-      const y = (L.fullBody && A.floorY !== null) ? A.floorY - s * L.bottom : pHead.y + 0.15 - s * L.top;
+      const y = L.fullBody ? A.groundY() - s * L.bottom : pHead.y + 0.15 - s * L.top;
       // 1人目は最初から正面で止まる。ほかの人は道の後ろの方に並ぶ
       return { m, off: (len - i * gap) % len, s, y, orig: { p: m.position.clone(), q: m.quaternion.clone(), sc: m.scale.clone() } };
     }),
@@ -172,13 +172,15 @@ function updateParade(){
     const u = posOf(e, parade.dist) / parade.len;
     const lp = parade.curve.getPointAt(u);
     pPt.copy(parade.head).addScaledVector(parade.right, lp.x).addScaledVector(parade.fwd, lp.z);
-    let y = e.y;
+    const L = e.m.userData.layout;
+    // 全身は毎回いまの床の高さで立たせる（歩いている途中で床を認識し直しても沈まない）
+    let y = L.fullBody ? A.groundY() - e.s * L.bottom : e.y;
     if (e === parade.stopping){
-      if (settings.bobSpd > 0) y += settings.bobAmp * Math.sin(t * Math.PI * 2 * settings.bobSpd);
+      // 揺れは足元から上にだけ（下に揺れると床に沈むため）。0 → 揺れの高さ → 0 をくり返す
+      if (settings.bobSpd > 0) y += settings.bobAmp * (1 - Math.cos(t * Math.PI * 2 * settings.bobSpd)) / 2;
     } else if (!parade.stopping && !paused) {
       y += 0.015 * Math.abs(Math.sin(t * Math.PI * 1.8));      // 歩いているときの小さな弾み
     }
-    const L = e.m.userData.layout;
     e.m.scale.setScalar(e.s);
     e.m.position.set(pPt.x, y, pPt.z);
     e.m.lookAt(pHead.x, y, pHead.z);                          // いつも自分の方を向く

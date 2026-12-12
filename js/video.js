@@ -235,7 +235,7 @@ function placeInFront(m, libId){
   if (cDir.lengthSq() < 1e-4) cDir.set(0, 0, -1);
   cDir.normalize();
   m.scale.setScalar(s);
-  const y = ((inXR || back) && L.fullBody && A.floorY !== null) ? A.floorY - s * L.bottom : eyeY + 0.15 - s * L.top;
+  const y = ((inXR || back) && L.fullBody) ? A.groundY() - s * L.bottom : eyeY + 0.15 - s * L.top;
   m.position.set(cPos.x + cDir.x * 1.2, y, cPos.z + cDir.z * 1.2);
   m.lookAt(cPos.x, y, cPos.z);
   m.translateX(-s * L.cx);
