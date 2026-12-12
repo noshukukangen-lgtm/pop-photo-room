@@ -239,8 +239,8 @@ A.arrangeAround = () => {
     const dz = -tmpF.x * Math.sin(a) + tmpF.z * Math.cos(a);
     m.scale.setScalar(s);
     let y;
-    if (inXR && L.fullBody && A.floorY !== null){
-      y = A.floorY - s * L.bottom;            // 足を床にぴったり
+    if (inXR && L.fullBody){
+      y = A.groundY() - s * L.bottom;            // 足を床にぴったり
     } else {
       y = eyeY + 0.15 - s * L.top;            // 頭のてっぺんが目の高さより少し上
     }

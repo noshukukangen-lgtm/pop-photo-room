@@ -209,4 +209,6 @@ A.allCut = $('cutDefault').checked;
 A.arrangeWait = -1;
 A.autoArranged = false;   // 自動で並べたままか（自分で動かしたら false）
 A.floorY = null;          // 認識した床の高さ
+// 全身の写真を立たせる床の高さ。床をまだ認識していなくても、Questの床（local-floor の高さ 0）に立たせる
+A.groundY = () => A.floorY !== null ? A.floorY : 0;
 A.planes = [];            // 認識した面（床・壁・天井など）
