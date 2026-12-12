@@ -69,6 +69,8 @@ renderer.render = (scene, cam) => { update(); origRender(scene, cam); };
 //   ・歩いている写真をつかんでも、列からは抜けない。つかんでいる間は手で動かせて、離すと列の自分の場所へ
 //     すっと戻って歩き続ける。つかんで変えた大きさと高さ（上下にずらした分）は、そのあとも覚えて歩く。
 //     歩いている間は、離しても壁・床に吸い付かない
+//   ・正面で止まっている写真をつかんで動かすと、離した場所が新しい「止まる場所」になり、次の写真からもそこで止まる。
+//     止まる場所は「写真が歩いてくる」を OFF にするかVRを出るまで覚えておく（並べ直しても変わらない）
 //   ・向き：歩いている間は進む方向を向く（近づいてきても、こっちを見るために振り向かない）。正面で止まったときは
 //     歩き始めた立ち位置の方を向いたまま（自分が近づいたり横に動いたりしても、追いかけて向かない）。
 //     向きを変えるときは、くるっと急に回らずに少しずつ回る（「こっちを向く」の設定は使わない）
@@ -81,18 +83,21 @@ let parade = null, xrStart = 0, anchor = null;   // anchor：道の場所（始�
 const pHead = new THREE.Vector3(), pFwd = new THREE.Vector3(), pPt = new THREE.Vector3();
 
 // 道（自分から見て x＝右、z＝前）。最初の点が「止まる場所」。k で道全体を大きくする（写真が多いとき）
-function makeLoop(k){
+//   止まる場所（sx, sz）は、止まっている写真を手で動かすと変わる。すれ違う所・近づいてくる所も一緒に動く
+function makeLoop(k, sx = 0, sz = STOP_DIST){
   const P = (x, z) => new THREE.Vector3(x, 0, z);
+  let r = Math.hypot(sx, sz);
+  const nx = r > 0.05 ? sx / r : 0, nz = r > 0.05 ? sz / r : 1;   // 自分から止まる場所へ向かう向き
   return new THREE.CatmullRomCurve3([
-    P(0, STOP_DIST),           // 正面で止まる
-    P(0.7, 0.15),              // 右横をすれ違う
+    P(sx, sz),                                     // 止まる場所（はじめは正面 1m）
+    P(sx + nz * 0.7 - nx * 0.85, sz - nx * 0.7 - nz * 0.85),   // 右横をすれ違う
     P(1.0 * k, -1.3 * k),      // 右うしろ
     P(0, -2.4 * k),            // うしろ
     P(-2.2 * k, -0.8 * k),     // 左
     P(-2.4 * k, 2.0 * k),      // 左前
     P(-1.0 * k, 3.6 * k),      // 遠く
     P(0, 3.2 * k),             // 正面の遠く
-    P(0, STOP_DIST + 1.0),     // まっすぐ近づいてくる
+    P(sx + nx * 1.0, sz + nz * 1.0),               // 止まる場所へまっすぐ近づいてくる
   ], true, 'centripetal');
 }
 function members(){
@@ -107,16 +112,15 @@ function startParade(){
     pFwd.y = 0;
     if (pFwd.lengthSq() < 1e-4) pFwd.set(0, 0, -1);
     pFwd.normalize();
-    anchor = { head: pHead.clone(), fwd: pFwd.clone(), right: new THREE.Vector3().crossVectors(pFwd, Y).normalize() };
+    anchor = { head: pHead.clone(), fwd: pFwd.clone(), right: new THREE.Vector3().crossVectors(pFwd, Y).normalize(),
+               sx: 0, sz: STOP_DIST };   // sx・sz：止まる場所
   }
   pHead.copy(anchor.head);
-  let curve = makeLoop(1);
-  const need = list.length * SPACING;
-  if (curve.getLength() < need) curve = makeLoop(need / curve.getLength());
+  const { curve, k } = loopFor(list.length);
   const len = curve.getLength();
   const gap = len / list.length;
   parade = {
-    head: anchor.head, fwd: anchor.fwd, right: anchor.right, curve, len,
+    head: anchor.head, fwd: anchor.fwd, right: anchor.right, curve, len, k,
     dist: 0, stopUntil: 0, stopping: null, last: performance.now(),
     list: list.map((m, i) => {
       const L = m.userData.layout, s = m.userData.userScale || L.s;
@@ -137,6 +141,23 @@ function endParade(restore){
     e.m.userData.baseQ = null;
   }
   parade = null;
+}
+// 写真の枚数に合わせた道（足りなければ大きくする）
+function loopFor(n){
+  let curve = makeLoop(1, anchor.sx, anchor.sz), k = 1;
+  const need = n * SPACING;
+  if (curve.getLength() < need){ k = need / curve.getLength(); curve = makeLoop(k, anchor.sx, anchor.sz); }
+  return { curve, k };
+}
+// 止まる場所を (sx, sz) に移す。道を作り直し、みんなの道の上での位置（何割進んだか）はそのまま
+function moveStop(sx, sz){
+  anchor.sx = sx; anchor.sz = sz;
+  const curve = makeLoop(parade.k, sx, sz);
+  const f = curve.getLength() / parade.len;
+  parade.curve = curve;
+  parade.len *= f;
+  parade.dist *= f;
+  for (const e of parade.list) e.off *= f;
 }
 const posOf = (e, d) => (((d + e.off) % parade.len) + parade.len) % parade.len;
 function updateParade(){
@@ -185,8 +206,19 @@ function updateParade(){
   const t = now / 1000;
   for (const e of parade.list){
     const L = e.m.userData.layout;
-    if (e.m.parent !== A.scene){ e.held = true; continue; }   // つかまれている間は手にまかせる
+    if (e.m.parent !== A.scene){                      // つかまれている間は手にまかせる
+      if (!e.held) e.atStop = e === parade.stopping;   // 正面で止まっているときにつかんだか
+      e.held = true;
+      continue;
+    }
     if (e.held){
+      // 正面で止まっている写真を動かしたら、そこを新しい「止まる場所」にする（次の写真からもそこで止まる）
+      if (e.atStop){
+        fwdQ.set(1, 0, 0).applyQuaternion(e.m.quaternion);   // 写真の真ん中から人の位置へずらした分を戻す
+        pPt.copy(e.m.position).addScaledVector(fwdQ, e.m.scale.x * L.cx).sub(parade.head);
+        moveStop(pPt.dot(parade.right), pPt.dot(parade.fwd));
+        e.atStop = false;
+      }
       // 離した：つかんで変えた大きさと高さを覚えて、今いる場所から列の自分の場所へすっと戻る
       e.held = false;
       e.s = e.m.scale.x;
