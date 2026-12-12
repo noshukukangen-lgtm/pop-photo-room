@@ -65,7 +65,10 @@ renderer.render = (scene, cam) => { update(); origRender(scene, cam); };
 //   ・道の場所は、始めたときに立っていた場所と向きで決めて覚えておく。自分が動き回っても道は動かない
 //   ・歩く速さ・前で止まる時間・揺れの速さ・揺れの高さは調整パネルで変えられる
 //   ・「歩くのを一時停止」で列の歩きだけ止められる（正面の人の揺れは止まらない。止まる時間も数えない）
-//   ・OFF にする・VRを出ると、全員元の場所に戻る。歩いている写真をつかむと、その写真だけ列から抜ける
+//   ・OFF にする・VRを出ると、全員元の場所に戻る
+//   ・歩いている写真をつかんでも、列からは抜けない。つかんでいる間は手で動かせて、離すと列の自分の場所へ
+//     すっと戻って歩き続ける。つかんで変えた大きさと高さ（上下にずらした分）は、そのあとも覚えて歩く。
+//     歩いている間は、離しても壁・床に吸い付かない
 //   ・向き：歩いている間は進む方向を向く（近づいてきても、こっちを見るために振り向かない）。正面で止まったときは
 //     歩き始めた立ち位置の方を向いたまま（自分が近づいたり横に動いたりしても、追いかけて向かない）。
 //     向きを変えるときは、くるっと急に回らずに少しずつ回る（「こっちを向く」の設定は使わない）
@@ -73,7 +76,7 @@ renderer.render = (scene, cam) => { update(); origRender(scene, cam); };
 const STOP_DIST = 1.0;         // 自分の前で止まる距離（m）
 const SPACING = 1.2;           // 列の間隔（m）
 const TURN = 4;                // 向きを変える速さ（大きいほど速く回る。4 でおよそ0.5秒で向き直る）
-const dir = new THREE.Vector3();
+const dir = new THREE.Vector3(), fwdQ = new THREE.Vector3();
 let parade = null, xrStart = 0, anchor = null;   // anchor：道の場所（始めたときの立ち位置と向き）。OFF にするかVRを出るまで変えない
 const pHead = new THREE.Vector3(), pFwd = new THREE.Vector3(), pPt = new THREE.Vector3();
 
@@ -117,9 +120,9 @@ function startParade(){
     dist: 0, stopUntil: 0, stopping: null, last: performance.now(),
     list: list.map((m, i) => {
       const L = m.userData.layout, s = m.userData.userScale || L.s;
-      const y = L.fullBody ? A.groundY() - s * L.bottom : pHead.y + 0.15 - s * L.top;
       // 1人目は最初から正面で止まる。ほかの人は道の後ろの方に並ぶ
-      return { m, off: (len - i * gap) % len, s, y, orig: { p: m.position.clone(), q: m.quaternion.clone(), sc: m.scale.clone() } };
+      //   dy：つかんで上下にずらした分。held：いま手でつかまれているか
+      return { m, off: (len - i * gap) % len, s, dy: 0, held: false, orig: { p: m.position.clone(), q: m.quaternion.clone(), sc: m.scale.clone() } };
     }),
   };
   // 最初の1人は正面で止まって揺れるところから
@@ -148,8 +151,9 @@ function updateParade(){
     return;
   }
   // つかまれた・消された写真は列から抜ける（つかんだ写真は、離した場所にそのまま残る）
+  //   消された写真だけ列から抜ける。つかまれている写真は列に残し、手で動かしている間は動かさない
   parade.list = parade.list.filter(e => {
-    const keep = photos.includes(e.m) && e.m.parent === A.scene;
+    const keep = photos.includes(e.m);
     if (!keep) e.m.userData.inParade = false;
     return keep;
   });
@@ -180,12 +184,24 @@ function updateParade(){
   camera.getWorldPosition(pHead);
   const t = now / 1000;
   for (const e of parade.list){
+    const L = e.m.userData.layout;
+    if (e.m.parent !== A.scene){ e.held = true; continue; }   // つかまれている間は手にまかせる
+    if (e.held){
+      // 離した：つかんで変えた大きさと高さを覚えて、今いる場所から列の自分の場所へすっと戻る
+      e.held = false;
+      e.s = e.m.scale.x;
+      e.orig.sc.setScalar(e.s);                       // 歩くのをやめたときも、変えた大きさのまま元の場所に戻す
+      e.dy = e.m.position.y - baseY(e, L);
+      e.from = e.m.position.clone();
+      e.blend = 1;
+      fwdQ.set(0, 0, 1).applyQuaternion(e.m.quaternion);
+      e.yaw = Math.atan2(fwdQ.x, fwdQ.z);             // 今の向きから少しずつ進む方向へ向き直る
+    }
     const u = posOf(e, parade.dist) / parade.len;
     const lp = parade.curve.getPointAt(u);
     pPt.copy(parade.head).addScaledVector(parade.right, lp.x).addScaledVector(parade.fwd, lp.z);
-    const L = e.m.userData.layout;
-    // 全身は毎回いまの床の高さで立たせる（歩いている途中で床を認識し直しても沈まない）
-    let y = L.fullBody ? A.groundY() - e.s * L.bottom : e.y;
+    // 全身は毎回いまの床の高さで立たせる（歩いている途中で床を認識し直しても沈まない）。つかんでずらした高さを足す
+    let y = baseY(e, L) + e.dy;
     if (e === parade.stopping){
       // 揺れは足元から上にだけ（下に揺れると床に沈むため）。0 → 揺れの高さ → 0 をくり返す
       if (settings.bobSpd > 0) y += settings.bobAmp * (1 - Math.cos(t * Math.PI * 2 * settings.bobSpd)) / 2;
@@ -209,7 +225,16 @@ function updateParade(){
     e.m.position.set(pPt.x, y, pPt.z);
     e.m.quaternion.setFromAxisAngle(Y, e.yaw || 0);
     e.m.translateX(-e.s * L.cx);
+    if (e.blend > 0){                                  // 離した場所から列の場所へ、0.4秒ほどでなめらかに戻る
+      e.blend = Math.max(0, e.blend - dt / 0.4);
+      const k = e.blend * e.blend * (3 - 2 * e.blend);
+      e.m.position.lerp(e.from, k);
+    }
   }
+}
+// 列での基本の高さ（ずらす前）：全身は床に立たせ、上半身は頭のてっぺんが歩き始めた目の高さより少し上
+function baseY(e, L){
+  return L.fullBody ? A.groundY() - e.s * L.bottom : parade.head.y + 0.15 - e.s * L.top;
 }
 renderer.xr.addEventListener('sessionstart', () => { xrStart = performance.now(); });
 renderer.xr.addEventListener('sessionend', () => { endParade(true); anchor = null; });
