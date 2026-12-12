@@ -467,7 +467,8 @@ const controllers = [0,1].map(i => {
       A.twoHand = null;
       other.userData.scaler = false;
       // 壁・床・天井の近くで離したら、ピタッと吸い付く
-      const s = A.findSnap(obj);
+      //   （「写真が歩いてくる」で歩いている写真は吸い付かせない。離すと列に戻って歩き続ける）
+      const s = obj.userData.inParade ? null : A.findSnap(obj);
       if (s){ A.applySnap(obj, s); buzz(c); }
     }
     c.userData.lineMat.color.set(CYAN);
