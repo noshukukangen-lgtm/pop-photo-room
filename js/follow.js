@@ -28,6 +28,7 @@ function update(){
       u.baseQ = null; u.pinned = false; u.yawOff = 0;
       continue;
     }
+    if (u.inParade){ u.baseQ = null; u.yawOff = 0; continue; }   // 歩いている写真の向きは「写真が歩いてくる」が決める
     // ほかの処理（並べ直し・吸い付き・復元）で向きが変わったら、それを新しい「置いた向き」にする
     if (!u.baseQ || !u.lastQ || m.quaternion.angleTo(u.lastQ) > 1e-4){
       u.baseQ = m.quaternion.clone();
@@ -65,9 +66,14 @@ renderer.render = (scene, cam) => { update(); origRender(scene, cam); };
 //   ・歩く速さ・前で止まる時間・揺れの速さ・揺れの高さは調整パネルで変えられる
 //   ・「歩くのを一時停止」で列の歩きだけ止められる（正面の人の揺れは止まらない。止まる時間も数えない）
 //   ・OFF にする・VRを出ると、全員元の場所に戻る。歩いている写真をつかむと、その写真だけ列から抜ける
+//   ・向き：歩いている間は進む方向を向く（近づいてきても、こっちを見るために振り向かない）。正面で止まったときは
+//     歩き始めた立ち位置の方を向いたまま（自分が近づいたり横に動いたりしても、追いかけて向かない）。
+//     向きを変えるときは、くるっと急に回らずに少しずつ回る（「こっちを向く」の設定は使わない）
 // =====================================================================
 const STOP_DIST = 1.0;         // 自分の前で止まる距離（m）
 const SPACING = 1.2;           // 列の間隔（m）
+const TURN = 4;                // 向きを変える速さ（大きいほど速く回る。4 でおよそ0.5秒で向き直る）
+const dir = new THREE.Vector3();
 let parade = null, xrStart = 0, anchor = null;   // anchor：道の場所（始めたときの立ち位置と向き）。OFF にするかVRを出るまで変えない
 const pHead = new THREE.Vector3(), pFwd = new THREE.Vector3(), pPt = new THREE.Vector3();
 
@@ -121,6 +127,7 @@ function startParade(){
 }
 function endParade(restore){
   if (!parade) return;
+  for (const e of parade.list) e.m.userData.inParade = false;
   if (restore) for (const e of parade.list){
     if (!photos.includes(e.m) || e.m.parent !== A.scene) continue;
     e.m.position.copy(e.orig.p); e.m.quaternion.copy(e.orig.q); e.m.scale.copy(e.orig.sc);
@@ -141,7 +148,11 @@ function updateParade(){
     return;
   }
   // つかまれた・消された写真は列から抜ける（つかんだ写真は、離した場所にそのまま残る）
-  parade.list = parade.list.filter(e => photos.includes(e.m) && e.m.parent === A.scene);
+  parade.list = parade.list.filter(e => {
+    const keep = photos.includes(e.m) && e.m.parent === A.scene;
+    if (!keep) e.m.userData.inParade = false;
+    return keep;
+  });
   if (parade.stopping && !parade.list.includes(parade.stopping)){ parade.stopping = null; parade.stopUntil = 0; }
   if (!parade.list.length){ parade = null; return; }
   const now = performance.now();
@@ -181,9 +192,22 @@ function updateParade(){
     } else if (!parade.stopping && !paused) {
       y += 0.015 * Math.abs(Math.sin(t * Math.PI * 1.8));      // 歩いているときの小さな弾み
     }
+    // 向き：正面で止まっている人はこっちを向く。それ以外（歩いている・一時停止中）は進む方向を向く
+    if (e === parade.stopping){
+      dir.set(parade.head.x - pPt.x, 0, parade.head.z - pPt.z);   // 歩き始めた立ち位置の方。自分が近づいても追いかけて向かない
+    } else {
+      const tg = parade.curve.getTangentAt(u);
+      dir.set(0, 0, 0).addScaledVector(parade.right, tg.x).addScaledVector(parade.fwd, tg.z);
+    }
+    if (dir.lengthSq() > 1e-6){
+      const goal = Math.atan2(dir.x, dir.z);
+      if (e.yaw === undefined) e.yaw = goal;
+      else e.yaw += wrap(goal - e.yaw) * (1 - Math.exp(-dt * TURN));
+    }
+    e.m.userData.inParade = true;
     e.m.scale.setScalar(e.s);
     e.m.position.set(pPt.x, y, pPt.z);
-    e.m.lookAt(pHead.x, y, pHead.z);                          // いつも自分の方を向く
+    e.m.quaternion.setFromAxisAngle(Y, e.yaw || 0);
     e.m.translateX(-e.s * L.cx);
   }
 }
