@@ -47,7 +47,8 @@ const UP = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3(), nrm = new THRE
 const P = JOINTS.map(() => new THREE.Vector3()), R = new Array(JOINTS.length).fill(0.01);
 
 function update(){
-  const on = settings.handCut !== 'off' && renderer.xr.isPresenting;
+  // VR180の動画が出ている間は、設定に関係なくくり抜かない（しまえば元の設定に戻る）
+  const on = settings.handCut !== 'off' && renderer.xr.isPresenting && !(A.vr180Shown && A.vr180Shown());
   for (const H of HANDS){
     const jn = H.h.joints;
     let ok = on && H.h.visible && !!jn;

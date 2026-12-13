@@ -389,6 +389,7 @@ function clearVR180(){
   vr = null;
 }
 A.clearVR180 = clearVR180;
+A.vr180Shown = () => !!vr;   // VR180の動画が出ているか（出ている間は「現実の物で隠す」を止める：occlude.js）
 
 // 音を出して再生（ブラウザに止められたら、音なしで再生）
 function playWithSound(v){

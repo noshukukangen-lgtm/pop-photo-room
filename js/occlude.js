@@ -8,6 +8,7 @@
 //     くっきり：距離を奥行きとして書き込んで、写真をばっさり切る（画面の位置のまま読む）
 //     確認表示：距離を色で重ねて見せる（近い：赤 → 遠い：青、読めない所：紫）
 //     OFF
+//   ・VR180の動画が出ている間は、設定に関係なく隠さない（VR180をしまうと元の設定で隠す）
 //
 //   メモ：
 //   ・three.js（0.164）にも同じ仕組みがあるが、写真を描く前に画面がまっさらにされて効果が消える。
@@ -28,7 +29,8 @@ import * as THREE from 'three';
 const A = window.APP;
 const { renderer, scene, settings, camera, photos } = A;
 const gl = renderer.getContext();
-const SOFT = 0.04;   // なめらかに透かす幅（m）
+const SOFT = 0.04;
+let lastVR180 = false;   // なめらかに透かす幅（m）
 
 // ---------- VRに入るとき「距離の測定（depth-sensing）」も使わせてもらう ----------
 if (navigator.xr && navigator.xr.requestSession){
@@ -259,7 +261,14 @@ function update(){
   occU.occOn.value = 0;
   for (const m of photos){ patch(m.material); if (m.userData.back) patch(m.userData.back.material); }
 
-  const mode = settings.occlude;
+  // VR180の動画が出ている間は、設定に関係なく隠さない（設定は変えないので、VR180をしまえば元どおり隠す）
+  const vr180 = !!(A.vr180Shown && A.vr180Shown());
+  if (vr180 !== lastVR180){
+    lastVR180 = vr180;
+    if ((settings.occlude !== 'off' || settings.handCut !== 'off') && renderer.xr.isPresenting)
+      A.note(vr180 ? 'VR180を見ている間は「現実の物で隠す」「素手をくり抜く」を止めます' : '「現実の物で隠す」「素手をくり抜く」を元に戻しました');
+  }
+  const mode = vr180 ? 'off' : settings.occlude;
   if (!renderer.xr.isPresenting || mode === 'off') return;
   if (!depthOn){ tellOnce('no', '現実の物で隠す：この機器・ブラウザでは使えません'); return; }
   const session = renderer.xr.getSession();
