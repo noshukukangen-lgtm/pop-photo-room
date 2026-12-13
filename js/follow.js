@@ -67,7 +67,7 @@ renderer.render = (scene, cam) => { update(); origRender(scene, cam); };
 //   ・「歩くのを一時停止」で列の歩きだけ止められる（正面の人の揺れは止まらない。止まる時間も数えない）
 //   ・OFF にする・VRを出ると、全員元の場所に戻る
 //   ・歩いている写真をつかんでも、列からは抜けない。つかんでいる間は手で動かせて、離すと列の自分の場所へ
-//     すっと戻って歩き続ける。つかんで変えた大きさと高さ（上下にずらした分）は、そのあとも覚えて歩く。
+//     すっと戻って歩き続ける。つかんで変えた大きさ・高さ（上下にずらした分）・傾きは、そのあとも覚えて歩く。
 //     歩いている間は、離しても壁・床に吸い付かない
 //   ・正面で止まっている写真をつかんで動かすと、離した場所が新しい「止まる場所」になり、次の写真からもそこで止まる。
 //     止まる場所は「写真が歩いてくる」を OFF にするかVRを出るまで覚えておく（並べ直しても変わらない）
@@ -78,7 +78,7 @@ renderer.render = (scene, cam) => { update(); origRender(scene, cam); };
 const STOP_DIST = 1.0;         // 自分の前で止まる距離（m）
 const SPACING = 1.2;           // 列の間隔（m）
 const TURN = 4;                // 向きを変える速さ（大きいほど速く回る。4 でおよそ0.5秒で向き直る）
-const dir = new THREE.Vector3(), fwdQ = new THREE.Vector3();
+const dir = new THREE.Vector3(), fwdQ = new THREE.Vector3(), qTmp = new THREE.Quaternion();
 let parade = null, xrStart = 0, anchor = null;   // anchor：道の場所（始めたときの立ち位置と向き）。OFF にするかVRを出るまで変えない
 const pHead = new THREE.Vector3(), pFwd = new THREE.Vector3(), pPt = new THREE.Vector3();
 
@@ -228,6 +228,9 @@ function updateParade(){
       e.blend = 1;
       fwdQ.set(0, 0, 1).applyQuaternion(e.m.quaternion);
       e.yaw = Math.atan2(fwdQ.x, fwdQ.z);             // 今の向きから少しずつ進む方向へ向き直る
+      // 手で傾けた分（左右・前後の傾き）を覚えておく。向き（左右に回る分）だけは歩く方向にまかせる
+      qTmp.setFromAxisAngle(Y, e.yaw).invert();
+      e.tilt = qTmp.multiply(e.m.quaternion).clone();
     }
     const u = posOf(e, parade.dist) / parade.len;
     const lp = parade.curve.getPointAt(u);
@@ -256,6 +259,7 @@ function updateParade(){
     e.m.scale.setScalar(e.s);
     e.m.position.set(pPt.x, y, pPt.z);
     e.m.quaternion.setFromAxisAngle(Y, e.yaw || 0);
+    if (e.tilt) e.m.quaternion.multiply(e.tilt);      // つかんで傾けた分をそのまま保つ
     e.m.translateX(-e.s * L.cx);
     if (e.blend > 0){                                  // 離した場所から列の場所へ、0.4秒ほどでなめらかに戻る
       e.blend = Math.max(0, e.blend - dt / 0.4);
