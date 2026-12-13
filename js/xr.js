@@ -24,7 +24,7 @@ A.setLaser = on => {
 const PW = 1024, HEAD = 110, TABH = 92, ROWH = 80;
 const PAGE_KEY = 'popPhotoPanelPage';
 const PAGES = [
-  { name:'部屋', rows:[{ type:'room' }, { type:'photolib' }, { type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'vr180' }, { type:'clear' }, { type:'exit' }] },
+  { name:'部屋', rows:[{ type:'room' }, { type:'photolib' }, { type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'vr180' }, { type:'clear' }] },   // VRを出るのは、手のひらの歯車かスティック押し込みの長押し
   { name:'写真', keys:['hires', 'depth', 'relief', 'smooth', 'inflate', 'faceFit', 'tear', 'thresh', 'depthCut', 'back'] },
   { name:'動画・動き', keys:['vidBright', 'vidGamma', 'vidSat', 'follow', 'idle', 'parade', 'paradePause', 'walkSpd', 'stopSec', 'bobSpd', 'bobAmp'] },
   { name:'手・表示', keys:['handCut', 'handHole', 'handWide', 'handLen', 'bodyHole', 'fade', 'snap'] },
@@ -683,6 +683,8 @@ function updateHands(){
 // ===== 素手でメニューを出す・光線を切り替える =====
 //   左手（なければ右手）の手のひらを顔に向けると、手のひらの上に「歯車」と「光線」の2つのボタンが出る。
 //   もう片方の手の人差し指で触ると、歯車：調整パネルを開く／閉じる、光線：光線の ON・OFF
+//   歯車を触ったまま 1.5秒 長押しすると、VRを出る（0.4秒たつと歯車のまわりに赤い輪が出て、一周したら出る）
+//   コントローラーでは、スティックの押し込みを 1.5秒 長押しすると VRを出る
 function makePalmButton(cv){
   const mat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthTest: false });
   mat.map.colorSpace = THREE.SRGBColorSpace;
@@ -722,7 +724,44 @@ function drawLaserBtn(){
 }
 drawLaserBtn();
 
-const gearState = { armed: true };
+const gearState = { armed: true, holdStart: 0 };
+
+// VRを出る（長押し）
+const EXIT_HOLD = 1500, EXIT_SHOW = 400;   // 出るまでの長押しの時間・赤い輪が出始めるまでの時間（ミリ秒）
+function exitVR(){
+  A.uiPanels.forEach(p => p.close());
+  panel.visible = false;
+  const s = renderer.xr.getSession && renderer.xr.getSession();
+  if (s) s.end().catch(() => {});
+}
+// 長押しの進み具合を、歯車のまわりの赤い輪で見せる
+const exitCv = document.createElement('canvas'); exitCv.width = exitCv.height = 256;
+const exitRing = (() => {
+  const mat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(exitCv), transparent: true, depthTest: false });
+  mat.map.colorSpace = THREE.SRGBColorSpace;
+  const b = new THREE.Mesh(new THREE.PlaneGeometry(0.09, 0.09), mat);
+  b.renderOrder = 1004;
+  b.visible = false;
+  scene.add(b);
+  return b;
+})();
+let exitDrawn = -1;
+function drawExitRing(f){
+  const q = Math.round(f * 60);
+  if (q === exitDrawn) return;
+  exitDrawn = q;
+  const g = exitCv.getContext('2d');
+  g.clearRect(0, 0, 256, 256);
+  g.lineCap = 'round';
+  g.strokeStyle = 'rgba(0,0,0,0.5)'; g.lineWidth = 16;
+  g.beginPath(); g.arc(128, 128, 64, 0, Math.PI * 2); g.stroke();
+  g.strokeStyle = '#f44'; g.lineWidth = 12;
+  g.beginPath(); g.arc(128, 128, 64, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * f); g.stroke();
+  g.font = 'bold 30px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.lineWidth = 6; g.strokeStyle = 'rgba(0,0,0,0.8)'; g.strokeText('VRを出る', 128, 232);
+  g.fillStyle = '#fff'; g.fillText('VRを出る', 128, 232);
+  exitRing.material.map.needsUpdate = true;
+}
 function toggleMenus(){
   const open = A.uiPanels.filter(p => p.mesh.visible);
   if (open.length){
@@ -735,6 +774,7 @@ function toggleMenus(){
 function updateHandMenu(){
   gearBtn.visible = false;
   laserBtn.visible = false;
+  exitRing.visible = false;
   if (!renderer.xr.isPresenting) return;
   // ボタンを出す手：左手を優先
   const order = [...hands].sort((a, b) => (b.userData.side === 'left') - (a.userData.side === 'left'));
@@ -770,8 +810,20 @@ function updateHandMenu(){
     gearBtn.scale.setScalar(dG < 0.06 && dG <= dL ? 1.25 : 1);
     laserBtn.scale.setScalar(dL < 0.06 && dL < dG ? 1.25 : 1);
     if (gearState.armed){
-      if (dG < 0.025 && dG <= dL){ gearState.armed = false; toggleMenus(); }
-      else if (dL < 0.025){ gearState.armed = false; A.setLaser(!A.laserOn); }
+      if (dG < 0.025 && dG <= dL){ gearState.armed = false; gearState.holdStart = performance.now(); toggleMenus(); }
+      else if (dL < 0.025){ gearState.armed = false; gearState.holdStart = 0; A.setLaser(!A.laserOn); }
+    }
+    // 歯車を触ったままなら長押し。指が少し離れたら（3.5cm）やめる
+    if (gearState.holdStart && dG > 0.035) gearState.holdStart = 0;
+    if (gearState.holdStart){
+      const held = performance.now() - gearState.holdStart;
+      if (held > EXIT_SHOW){
+        drawExitRing(Math.min(1, (held - EXIT_SHOW) / (EXIT_HOLD - EXIT_SHOW)));
+        exitRing.position.copy(gearBtn.position).addScaledVector(hv.b.subVectors(tmpP, gearBtn.position).normalize(), 0.003);
+        exitRing.quaternion.copy(gearBtn.quaternion);
+        exitRing.visible = true;
+      }
+      if (held >= EXIT_HOLD){ gearState.holdStart = 0; exitVR(); }
     }
     if (Math.min(dG, dL) > 0.05) gearState.armed = true;
     return;
@@ -817,7 +869,17 @@ renderer.setAnimationLoop((time, frame) => {
   for (const c of controllers){
     if (pressed(c, 3)){
       if (c.userData.held) deleteHeld(c);   // つかんでいれば その写真を削除
-      else toggleMenus();                   // つかんでいなければ 調整パネル（ほかのパネルが出ていれば閉じる）
+      else { toggleMenus(); c.userData.stickHold = performance.now(); }   // つかんでいなければ 調整パネル（ほかのパネルが出ていれば閉じる）
+    }
+    // スティックの押し込みを長押しすると VRを出る
+    if (c.userData.stickHold){
+      const gp = c.userData.gamepad;
+      if (!(gp && gp.buttons[3] && gp.buttons[3].pressed)){ c.userData.stickHold = 0; c.userData.stickNoted = false; }
+      else {
+        const held = performance.now() - c.userData.stickHold;
+        if (held > EXIT_SHOW && !c.userData.stickNoted){ c.userData.stickNoted = true; A.note('そのまま押し続けるとVRを出ます'); }
+        if (held >= EXIT_HOLD){ c.userData.stickHold = 0; c.userData.stickNoted = false; exitVR(); }
+      }
     }
     if (pressed(c, 4) && c.userData.held){
       const m = c.userData.held;
