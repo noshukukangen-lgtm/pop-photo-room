@@ -432,6 +432,13 @@ const controllers = [0,1].map(i => {
         startDrag(c, i, ph);
         return;
       }
+      // スクロールできる一覧（写真・動画ライブラリ）は、離したときに押したことにする（つまんで上下に動かすとスクロール）
+      const sp = ph && ph.object !== panel && others.find(p => p.mesh === ph.object);
+      if (sp && sp.scrollArea && sp.scrollArea(ph.uv)){
+        sp.scrollStop();
+        scrolls[i] = { p: sp, uv: ph.uv.clone(), last: ph.uv.y, moved: 0, dragging: false, vel: 0 };
+        return;
+      }
       if (ph){
         if (ph.object === panel) clickPanel(ph);
         else others.find(p => p.mesh === ph.object).click(ph.uv);
@@ -455,6 +462,14 @@ const controllers = [0,1].map(i => {
 
   c.addEventListener('selectend', () => {
     const other = controllers[1 - i];
+    if (scrolls[i]){
+      const sv = scrolls[i];
+      scrolls[i] = null;
+      if (!sv.p.mesh.visible) return;
+      if (sv.dragging) sv.p.flingPx(sv.vel);          // 動かしていたら、勢いで少し流す
+      else { sv.p.click(sv.uv); buzz(c, 0.3, 30); }   // 動かさずに離したら、押したことにする
+      return;
+    }
     if (drags[i]){ endDrag(c, i); return; }
     if (c.userData.scaler){
       c.userData.scaler = false;
@@ -482,6 +497,33 @@ const controllers = [0,1].map(i => {
 // ===== メニューを動かす =====
 //   上の帯をつかむと、光の棒の先にくっついて動く（いつもこっちを向く）。スティックの上下で近づける・遠ざける
 const drags = [null, null];
+// 一覧のスクロール（つまんで上下に動かす）
+const scrolls = [null, null];
+const SCROLL_START = 24;   // これだけ（キャンバスのピクセル）動かしたらスクロールにする。小さい手ぶれは押したことにする
+function updateScrolls(dt){
+  controllers.forEach((c, i) => {
+    const sv = scrolls[i];
+    if (sv){
+      if (!sv.p.mesh.visible){ scrolls[i] = null; return; }
+      setRay(c);
+      const hit = raycaster.intersectObject(sv.p.mesh, false)[0];
+      if (!hit) return;
+      const dpx = (hit.uv.y - sv.last) * sv.p.ph;      // 上に動かすと一覧も上に流れる（指についてくる）
+      sv.last = hit.uv.y;
+      sv.moved += Math.abs(dpx);
+      if (!sv.dragging && sv.moved > SCROLL_START){ sv.dragging = true; buzz(c, 0.15, 15); }
+      if (sv.dragging){
+        sv.p.scrollPx(dpx);
+        if (dt > 0) sv.vel = sv.vel * 0.6 + (dpx / dt) * 0.4;
+      }
+      return;
+    }
+    // コントローラーのスティック上下：指している一覧をスクロール
+    const hp = c.userData.hoverPanel, gp = c.userData.gamepad;
+    if (hp && hp.scrollPx && !c.userData.held && !drags[i] && gp && gp.axes.length >= 4 && Math.abs(gp.axes[3]) > 0.15)
+      hp.scrollPx(gp.axes[3] * 900 * dt);
+  });
+}
 const dragPt = new THREE.Vector3(), dragOff = new THREE.Vector3(), dragCam = new THREE.Vector3();
 function inDragZone(hit){
   const top = 1 - hit.uv.y;                     // 上から何割の所か
@@ -528,7 +570,7 @@ function updatePanelHover(){
   const open = targets.length > 0;
   controllers.forEach((c, i) => {
     const dot = c.userData.dot;
-    ids[i] = null; extra[i] = null;
+    ids[i] = null; extra[i] = null; c.userData.hoverPanel = null;
     // 光線が OFF でも、パネルが出ている間・パネルを動かしている間は光線を出す
     const show = A.laserOn || open || !!drags[i];
     c.userData.line.visible = show;
@@ -551,6 +593,7 @@ function updatePanelHover(){
       } else {
         const p = A.uiPanels.find(p => p.mesh === hit.object);
         extra[i] = { p, id: drag ? 'drag' : p.hover(hit.uv) };
+        c.userData.hoverPanel = p;
       }
       const on = ids[i] || (extra[i] && extra[i].id);
       if (!c.userData.scaler) c.userData.lineMat.color.set(drag ? YELLOW : on ? 0xffffff : CYAN);   // ボタンの上では白く光る
@@ -644,7 +687,7 @@ function joint(h, name){
   return j && j.visible ? j.position : null;
 }
 const handQ = new THREE.Quaternion();
-const hv = { a: new THREE.Vector3(), b: new THREE.Vector3(), n: new THREE.Vector3(), s: new THREE.Vector3() };
+const hv = { a: new THREE.Vector3(), b: new THREE.Vector3(), n: new THREE.Vector3(), s: new THREE.Vector3(), f: new THREE.Vector3() };
 const bodyCam = new THREE.Vector3(), bodyDir = new THREE.Vector3();
 function updateHands(){
   // 体の筒：目の位置から少し後ろ（頭の真ん中・背骨のあたり）を軸にして、頭の上12cmまで
@@ -685,6 +728,7 @@ function updateHands(){
 //   もう片方の手の人差し指で触ると、歯車：調整パネルを開く／閉じる、光線：光線の ON・OFF
 //   歯車を触ったまま 1.5秒 長押しすると、VRを出る（0.4秒たつと歯車のまわりに赤い輪が出て、一周したら出る）
 //   コントローラーでは、スティックの押し込みを 1.5秒 長押しすると VRを出る
+//   「写真が歩いてくる」が ON のときは、歯車の指先側に「一時停止」ボタンも出る（⏸ 止める／▶ 歩き出す）
 function makePalmButton(cv){
   const mat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthTest: false });
   mat.map.colorSpace = THREE.SRGBColorSpace;
@@ -723,6 +767,25 @@ function drawLaserBtn(){
   laserBtn.material.map.needsUpdate = true;
 }
 drawLaserBtn();
+
+// 歩く一時停止ボタン：「写真が歩いてくる」が ON のときだけ、歯車の指先側に出る
+//   歩いているときは ⏸（押すと一時停止）、止めているときは ▶（押すと歩き出す）
+const pauseCv = document.createElement('canvas'); pauseCv.width = pauseCv.height = 128;
+const pauseBtn = makePalmButton(pauseCv);
+let pauseDrawn = null;
+function drawPauseBtn(){
+  const paused = settings.paradePause === 'on';
+  if (pauseDrawn === paused) return;
+  pauseDrawn = paused;
+  const g = pauseCv.getContext('2d');
+  g.clearRect(0, 0, 128, 128);
+  g.fillStyle = 'rgba(18,22,30,0.9)'; g.beginPath(); g.arc(64, 64, 60, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = paused ? '#fc6' : '#7cf'; g.lineWidth = 6; g.stroke();
+  g.fillStyle = '#fff';
+  if (paused){ g.beginPath(); g.moveTo(48, 36); g.lineTo(96, 64); g.lineTo(48, 92); g.closePath(); g.fill(); }
+  else { g.fillRect(40, 36, 16, 56); g.fillRect(72, 36, 16, 56); }
+  pauseBtn.material.map.needsUpdate = true;
+}
 
 const gearState = { armed: true, holdStart: 0 };
 
@@ -774,6 +837,7 @@ function toggleMenus(){
 function updateHandMenu(){
   gearBtn.visible = false;
   laserBtn.visible = false;
+  pauseBtn.visible = false;
   exitRing.visible = false;
   if (!renderer.xr.isPresenting) return;
   // ボタンを出す手：左手を優先
@@ -802,16 +866,38 @@ function updateHandMenu(){
     laserBtn.position.copy(gearBtn.position).addScaledVector(hv.s, 0.055);
     laserBtn.lookAt(tmpP);
     laserBtn.visible = true;
-    // もう片方の手の人差し指の先で触る（近い方のボタンが反応する）
+    // 一時停止ボタンは、歯車の指先側（中指の付け根の方）に並べる。「写真が歩いてくる」が ON のときだけ
+    const walking = settings.parade === 'on';
+    if (walking){
+      hv.f.subVectors(mid, w);
+      hv.f.addScaledVector(hv.n, -hv.f.dot(hv.n));
+      if (hv.f.lengthSq() < 1e-8) hv.f.set(0, 1, 0);
+      hv.f.normalize();
+      drawPauseBtn();
+      pauseBtn.position.copy(gearBtn.position).addScaledVector(hv.f, 0.055);
+      pauseBtn.lookAt(tmpP);
+      pauseBtn.visible = true;
+    }
+    // もう片方の手の人差し指の先で触る（いちばん近いボタンが反応する）
     const other = hands.find(o => o !== h);
     const tip = other && joint(other, 'index-finger-tip');
     const dG = tip ? tip.distanceTo(gearBtn.position) : 9;
     const dL = tip ? tip.distanceTo(laserBtn.position) : 9;
-    gearBtn.scale.setScalar(dG < 0.06 && dG <= dL ? 1.25 : 1);
-    laserBtn.scale.setScalar(dL < 0.06 && dL < dG ? 1.25 : 1);
-    if (gearState.armed){
-      if (dG < 0.025 && dG <= dL){ gearState.armed = false; gearState.holdStart = performance.now(); toggleMenus(); }
-      else if (dL < 0.025){ gearState.armed = false; gearState.holdStart = 0; A.setLaser(!A.laserOn); }
+    const dP = tip && walking ? tip.distanceTo(pauseBtn.position) : 9;
+    const near = Math.min(dG, dL, dP);
+    const which = near === dG ? 'g' : near === dL ? 'l' : 'p';
+    gearBtn.scale.setScalar(near < 0.06 && which === 'g' ? 1.25 : 1);
+    laserBtn.scale.setScalar(near < 0.06 && which === 'l' ? 1.25 : 1);
+    pauseBtn.scale.setScalar(near < 0.06 && which === 'p' ? 1.25 : 1);
+    if (gearState.armed && near < 0.025){
+      gearState.armed = false;
+      gearState.holdStart = 0;
+      if (which === 'g'){ gearState.holdStart = performance.now(); toggleMenus(); }
+      else if (which === 'l') A.setLaser(!A.laserOn);
+      else {
+        A.setParam('paradePause', settings.paradePause === 'on' ? 'off' : 'on');
+        A.note(settings.paradePause === 'on' ? '歩くのを一時停止しました' : '歩くのを再開しました');
+      }
     }
     // 歯車を触ったままなら長押し。指が少し離れたら（3.5cm）やめる
     if (gearState.holdStart && dG > 0.035) gearState.holdStart = 0;
@@ -825,7 +911,7 @@ function updateHandMenu(){
       }
       if (held >= EXIT_HOLD){ gearState.holdStart = 0; exitVR(); }
     }
-    if (Math.min(dG, dL) > 0.05) gearState.armed = true;
+    if (near > 0.05) gearState.armed = true;
     return;
   }
 }
@@ -862,7 +948,12 @@ function updateFade(){
 // 毎フレームの処理
 // =====================================================================
 let planeTick = 0;
+let lastFrame = 0;
 renderer.setAnimationLoop((time, frame) => {
+  const dt = lastFrame ? Math.min(0.1, (time - lastFrame) / 1000) : 0;
+  lastFrame = time;
+  for (const f of A.frameHooks) f(dt);
+  updateScrolls(dt);
   if (frame && planeTick++ % 30 === 0) A.updatePlanes(frame);
   if (A.arrangeWait >= 0 && renderer.xr.isPresenting && A.arrangeWait-- === 0) A.arrangeAround();
 

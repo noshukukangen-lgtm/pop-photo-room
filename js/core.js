@@ -13,6 +13,34 @@ A.note = msg => {
   el.textContent += `[${((performance.now() - t00) / 1000).toFixed(1)}s] ${msg}\n`;
   el.scrollTop = el.scrollHeight;
 };
+// 毎フレーム呼ぶ処理（VRの中でも動く）。xr.js の描画の前に dt（秒）を渡して呼ぶ
+A.frameHooks = [];
+
+// =====================================================================
+// パネルの一覧をスクロールする仕組み（写真ライブラリ・動画ライブラリで使う）
+//   top・viewH：一覧が見える範囲（キャンバスの上からの位置と高さ）、rowH：1段の高さ、cols：1段に何個
+//   つまんで上下に動かす（by）・離したときの勢いで少し流れる（fling）・スティックで動かす（by）
+// =====================================================================
+A.makeScroller = ({ top, viewH, rowH, cols, count, onChange }) => {
+  const sc = { y: 0, v: 0, top, viewH, rowH, cols };
+  sc.max = () => Math.max(0, Math.ceil(count() / cols) * rowH - viewH);
+  sc.set = y => {
+    const ny = Math.min(sc.max(), Math.max(0, y));
+    if (Math.abs(ny - sc.y) < 0.01) return false;
+    sc.y = ny; onChange(); return true;
+  };
+  sc.by = px => { sc.v = 0; return sc.set(sc.y + px); };
+  sc.fling = v => { sc.v = Math.max(-4000, Math.min(4000, v)); };
+  sc.stop = () => { sc.v = 0; };
+  sc.inView = py => py >= top && py <= top + viewH;
+  A.frameHooks.push(dt => {
+    if (!sc.v) return;
+    if (!sc.set(sc.y + sc.v * dt)) sc.v = 0;          // 端まで行ったら止まる
+    sc.v *= Math.exp(-dt * 3.5);
+    if (Math.abs(sc.v) < 30) sc.v = 0;
+  });
+  return sc;
+};
 status.textContent = '写真を選んでください（何枚でもOK）。準備ができたら下の「START AR」を押します。';
 
 // =====================================================================
