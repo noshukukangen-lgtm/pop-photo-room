@@ -67,7 +67,8 @@ renderer.render = (scene, cam) => { update(); origRender(scene, cam); };
 //   ・「歩くのを一時停止」で列の歩きだけ止められる（正面の人の揺れは止まらない。止まる時間も数えない）
 //   ・OFF にする・VRを出ると、全員元の場所に戻る
 //   ・歩いている写真をつかんでも、列からは抜けない。つかんでいる間は手で動かせて、離すと列の自分の場所へ
-//     すっと戻って歩き続ける。つかんで変えた大きさ・高さ（上下にずらした分）・傾きは、そのあとも覚えて歩く。
+//     すっと戻って歩き続ける。つかんで変えた大きさ・高さ（上下にずらした分）・傾き・左右の向き（歩く方向からのずれ）は、
+//     そのあとも覚えて歩く。
 //     歩いている間は、離しても壁・床に吸い付かない
 //   ・正面で止まっている写真をつかんで動かすと、離した場所が新しい「止まる場所」になり、次の写真からもそこで止まる。
 //     止まる場所は「写真が歩いてくる」を OFF にするかVRを出るまで覚えておく（並べ直しても変わらない）
@@ -231,6 +232,7 @@ function updateParade(){
       // 手で傾けた分（左右・前後の傾き）を覚えておく。向き（左右に回る分）だけは歩く方向にまかせる
       qTmp.setFromAxisAngle(Y, e.yaw).invert();
       e.tilt = qTmp.multiply(e.m.quaternion).clone();
+      e.relYaw = e.yaw;                               // 手で回した向き（左右）も、歩く方向からのずれとして覚える（下で計算）
     }
     const u = posOf(e, parade.dist) / parade.len;
     const lp = parade.curve.getPointAt(u);
@@ -251,7 +253,13 @@ function updateParade(){
       dir.set(0, 0, 0).addScaledVector(parade.right, tg.x).addScaledVector(parade.fwd, tg.z);
     }
     if (dir.lengthSq() > 1e-6){
-      const goal = Math.atan2(dir.x, dir.z);
+      let goal = Math.atan2(dir.x, dir.z);
+      if (e.relYaw !== undefined){                    // 離した直後：そのときの向きと、本来向く方向とのずれを覚える
+        e.yawOff = wrap(e.relYaw - goal);
+        e.yaw = e.relYaw;
+        e.relYaw = undefined;
+      }
+      goal += e.yawOff || 0;                          // 手で回した分だけ、いつもずらして向く
       if (e.yaw === undefined) e.yaw = goal;
       else e.yaw += wrap(goal - e.yaw) * (1 - Math.exp(-dt * TURN));
     }
