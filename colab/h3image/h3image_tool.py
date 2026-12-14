@@ -348,6 +348,28 @@ def change(photo, what, who=None, n=2, seed=0, size='high'):
     return _run(prompt, [img], w, h, n, seed, 'change')
 
 
+# ---------- 2b. 服の写真を着せる（前の着せ替えノートから移したもの） ----------
+
+def wear(photo, clothes, who=None, what=None, n=2, seed=0, size='high'):
+    """服の写真を、そのまま着せる。
+    photo：着せる人の写真の番号 / clothes：服の写真の番号（上と下を別々に着せるなら [5, 6] のように並べる）
+    服の写真は、平置き・ハンガー・通販のモデル写真・別の人が着ている写真のどれでもOK
+    who：一人だけに着せるとき（英語で位置や今の服。例 'the girl on the left'）
+    what：補足（例「袖はまくる」「サイズは少し大きめ」）"""
+    nums = [clothes] if isinstance(clothes, int) else list(clothes)
+    imgs = [_photo(photo)] + [_photo(k) for k in nums]
+    items = ' and '.join(f'the clothing item shown in <Picture {i + 2}>' for i in range(len(nums)))
+    prompt = (f'Dress the person in <Picture 1> in {items}. ' + _who(who)
+              + 'Reproduce the clothing faithfully: the same type, shape, color, pattern, print, fabric texture and details '
+                '(buttons, collars, logos placement), fitted naturally to the person\'s body and pose with realistic folds and shadows. '
+                'Use only the clothing from the other pictures; ignore any person, mannequin, hanger or background in them. '
+              + (f'Additional request: {what}. ' if what else '')
+              + KEEP.replace('the same clothing, ', '').replace('Keep everything else in <Picture 1>', 'Except for the clothing, keep <Picture 1>')
+              + 'The face must stay exactly the same and fully recognizable.')
+    w, h = _size(imgs[0], size)
+    return _run(prompt, imgs, w, h, n, seed, 'wear')
+
+
 # ---------- 3. 何人かの写真を1枚にまとめる ----------
 
 def combine(photos, what='みんなで並んで、カメラに向かって笑っている家族写真', background=None,
