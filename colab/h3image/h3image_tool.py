@@ -1,4 +1,7 @@
-# h3image_tool.py — MiniMax-H3-Image で、写真を文章の指示だけで加工する（RunPod A100 80GB 用）
+# h3image_tool.py — 写真を文章の指示だけで加工する（RunPod 用）
+#   AIは2つから選べる（setup(model=...) か use(...) で切り替え）
+#     'h3'   ：MiniMax-H3-Image。約1600万画素まで・写真が最大16枚。A100 80GB が必要（ダウンロード約135GB）
+#     'qwen' ：Qwen-Image 2.1。約400万画素まで・写真が最大10枚。軽い（40GB以上のGPUで動く）
 #   学習（LoRA）はしない。写真を入れて、日本語の短い指示を書くだけ
 #   用途ごとに関数を分けている
 #     face()    ：表情を変える（笑顔にする・目を開ける など）。顔・服・背景はそのまま
@@ -17,7 +20,11 @@ UP = '/content/upload'
 # AIのダウンロード（約135GB）は、Podの中のディスクに置く。
 # Global volume（無料は100GBまで）には入りきらず、ほかのノートのAIまで消してしまうため
 CACHE = '/root/h3cache'
-REPO = 'MiniMaxAI/MiniMax-H3-Image'
+MODELS = {
+    'h3':   dict(repo='MiniMaxAI/MiniMax-H3-Image', name='MiniMax-H3-Image', gpu=75, disk=150, max_refs=16, max_area=16_000_000),
+    'qwen': dict(repo='Qwen/Qwen-Image-2.1', name='Qwen-Image 2.1', gpu=38, disk=60, max_refs=10, max_area=4_200_000),
+}
+MODEL = 'h3'
 
 SIZES = {'high': 16_000_000, 'normal': 4_200_000}   # high＝約1600万画素（おすすめ・飛び出す写真向き）、normal＝約400万画素（試し用・速い）
 
@@ -53,8 +60,9 @@ def _sh(cmd):
     return subprocess.run(cmd, shell=True, capture_output=True, text=True)
 
 
-def _check_machine():
-    """A100 80GB・メモリ（RAM）・ディスクが足りるか確かめる"""
+def _check_machine(model):
+    """GPU・メモリ（RAM）・ディスクが足りるか確かめる"""
+    m = MODELS[model]
     gpu = _sh('nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits').stdout.strip()
     gb = int(gpu.split(',')[-1]) / 1024 if gpu else 0
     ram = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') / 2**30
@@ -63,20 +71,23 @@ def _check_machine():
     free = shutil.disk_usage(CACHE).free / 2**30
     print(f'GPU：{gpu or "なし"}　メモリ（RAM）：{ram:.0f}GB　ディスクの空き：{free:.0f}GB')
     ok = True
-    if gb < 75:
-        print('✗ GPUのメモリが80GBありません。A100 80GB（または H100 など80GB以上）のPodで動かしてください')
+    if gb < m['gpu']:
+        print(f'✗ GPUのメモリが足りません（{m["name"]}は' + ('80GB' if model == 'h3' else '40GB') + '以上が必要）。'
+              + ("A100 80GB か、軽い model='qwen' を使ってください" if model == 'h3' else 'A100 などで動かしてください'))
         ok = False
-    if ram < 120:
+    if model == 'h3' and ram < 120:
         print('⚠ メモリ（RAM）が少なめです。途中で止まったら、RAMが多いPod（150GB以上が安心）を選び直してください')
-    if free + have < 150:
-        print('✗ ディスクが足りません。Podの「Edit Template」で Container Disk を 200GB にしてください（AIのダウンロードが約135GB）')
+    if free + have < m['disk']:
+        print('✗ ディスクが足りません。Podの「Edit Template」で Container Disk を 200GB にしてください'
+              + ('（AIのダウンロードが約135GB）' if model == 'h3' else ''))
         ok = False
     assert ok, '上の ✗ を直してから、もう一度実行してください'
 
 
-def setup():
-    """部品を入れて、AIを読み込む（初回はダウンロードに10〜20分。約135GB）"""
-    _check_machine()
+def setup(model='h3'):
+    """部品を入れて、AIを読み込む。model='h3'（MiniMax-H3-Image）か 'qwen'（Qwen-Image 2.1）
+    初回はダウンロードに h3 で10〜20分（約135GB）、qwen で数分"""
+    _check_machine(model)
     os.environ['HF_HUB_CACHE'] = CACHE
     os.environ['HF_XET_HIGH_PERFORMANCE'] = '1'       # ダウンロードを速くする
     try:                                              # すでに読み込まれていたら、置き場所を直接書き換える
@@ -85,14 +96,33 @@ def setup():
     except Exception:
         pass
     print('部品を入れています（数分）…')
-    r = _sh('pip -q install -U "diffusers>=0.43" "transformers>=4.57" accelerate pillow-heif')
+    # Qwen-Image 2.1 は、diffusers の最新版（GitHubの版）と transformers 5.17 以降が要る。H3 もこの版で動く
+    r = _sh('pip -q install -U "git+https://github.com/huggingface/diffusers" "transformers>=5.17" accelerate pillow-heif')
     if r.returncode != 0:
         print(r.stderr[-1500:])
         raise RuntimeError('部品が入りませんでした')
-    _load()
     os.makedirs(IN, exist_ok=True)
     os.makedirs(OUT, exist_ok=True)
-    print('準備ができました。次は photos() で写真を受け取ります')
+    use(model)
+    print('準備ができました。次は photos() で写真を受け取ります（写真を受け取ったあとでも use() でAIを切り替えられます）')
+
+
+def use(model):
+    """使うAIを切り替える。use('qwen') や use('h3')。受け取った写真・作った写真はそのまま残る"""
+    global MODEL, _pipe
+    assert model in MODELS, f"model は {' か '.join(MODELS)} です"
+    if model == MODEL and _pipe is not None:
+        print(f'いまのAI：{MODELS[model]["name"]}')
+        return
+    _check_machine(model)
+    if _pipe is not None:                       # 前のAIをGPUとメモリから降ろす
+        import gc, torch
+        _pipe = None
+        gc.collect()
+        torch.cuda.empty_cache()
+    MODEL = model
+    _load()
+    print(f'いまのAI：{MODELS[model]["name"]}')
 
 
 def _load():
@@ -100,14 +130,23 @@ def _load():
     if _pipe is not None:
         return
     import torch
-    from diffusers import ComponentsManager, ModularPipeline
-    print('AIを読み込みます（初回はダウンロード。下に進み具合が出ます）…')
-    # 絵を作る部品と文章を読む部品は、それぞれ約62GBで、80GBのGPUに一度に載らない。
-    # 使う瞬間だけGPUに載せる（auto offload）。1600万画素でも約65GBに収まる
-    manager = ComponentsManager()
-    manager.enable_auto_cpu_offload(device='cuda')
-    pipe = ModularPipeline.from_pretrained(REPO, components_manager=manager)
-    pipe.load_components(dtype=torch.bfloat16)
+    print(f'{MODELS[MODEL]["name"]} を読み込みます（初回はダウンロード。下に進み具合が出ます）…')
+    if MODEL == 'h3':
+        from diffusers import ComponentsManager, ModularPipeline
+        # 絵を作る部品と文章を読む部品は、それぞれ約62GBで、80GBのGPUに一度に載らない。
+        # 使う瞬間だけGPUに載せる（auto offload）。1600万画素でも約65GBに収まる
+        manager = ComponentsManager()
+        manager.enable_auto_cpu_offload(device='cuda')
+        pipe = ModularPipeline.from_pretrained(MODELS['h3']['repo'], components_manager=manager)
+        pipe.load_components(dtype=torch.bfloat16)
+    else:
+        from diffusers import QwenImage21Pipeline
+        pipe = QwenImage21Pipeline.from_pretrained(MODELS['qwen']['repo'], torch_dtype=torch.bfloat16)
+        gb = torch.cuda.get_device_properties(0).total_memory / 2**30
+        if gb >= 70:
+            pipe.to('cuda')                     # 80GBなら全部GPUに載せる（速い）
+        else:
+            pipe.enable_model_cpu_offload()     # 40GBなどは、使う部品だけGPUに載せる
     _pipe = pipe
 
 
@@ -205,6 +244,7 @@ def _size(img=None, size='high', aspect=None):
     else:
         r = 4 / 3
     area = SIZES.get(size, size if isinstance(size, int) else SIZES['high'])
+    area = min(area, MODELS[MODEL]['max_area'])       # qwen は約400万画素まで
     h = (area / r) ** 0.5
     w = h * r
     return int(round(w / 32) * 32), int(round(h / 32) * 32)
@@ -225,17 +265,27 @@ def _run(prompt, images, width, height, n, seed, label):
     from IPython.display import display
     _load()
     _check(prompt)
+    assert len(images) <= MODELS[MODEL]['max_refs'], f'{MODELS[MODEL]["name"]} で使える写真は {MODELS[MODEL]["max_refs"]} 枚までです'
     os.makedirs(OUT, exist_ok=True)
     outs = []
     for i in range(n):
         t0 = time.time()
-        kw = dict(prompt=prompt, height=height, width=width,
-                  generator=torch.Generator().manual_seed(seed + i), output='images')
-        if images:
-            kw['image'] = images if len(images) > 1 else images[0]
-        img = _pipe(**kw)[0]
+        g = torch.Generator().manual_seed(seed + i)
+        if MODEL == 'h3':
+            kw = dict(prompt=prompt, height=height, width=width, generator=g, output='images')
+            if images:
+                kw['image'] = images if len(images) > 1 else images[0]
+            img = _pipe(**kw)[0]
+        else:
+            # qwen は <Picture 1> ではなく「image 1」と呼ぶ
+            p = re.sub(r'<Picture (\d+)>', r'image \1', prompt)
+            kw = dict(prompt=p, height=height, width=width, generator=g, num_inference_steps=40,
+                      output_resolution=max(height, width))
+            if images:
+                kw['image'] = images if len(images) > 1 else images[0]
+            img = _pipe(**kw).images[0]
         _n += 1
-        path = f'{OUT}/{_n:03d}_{label}_{int(time.time())}.png'
+        path = f'{OUT}/{_n:03d}_{MODEL}_{label}_{int(time.time())}.png'
         img.save(path)
         outs.append(path)
         # 元の写真（あれば）と、できた写真を並べて見せる
@@ -266,13 +316,20 @@ def _who(who):
 
 def face(photo, what='笑顔', who=None, n=2, seed=0, size='high'):
     """表情だけ変える。what は「笑顔」「目を開ける」「カメラ目線」「口を閉じる」「驚き」など（FACE の一覧）、
-    または自由な日本語・英語。who で一人だけに：例 who='the little girl on the left'（英語で、写真の中の位置や服で）"""
+    または自由な日本語・英語。「20歳くらいの顔にする」のように年齢も変えられる。who で一人だけに：例 who='the little girl on the left'（英語で、写真の中の位置や服で）"""
     img = _photo(photo)
     desc = FACE.get(what.strip(), what)
-    prompt = (KEEP.replace('the same people with the same faces, identity', 'the same people with the same identity and facial features')
-              + f'Only change the facial expression to: {desc}. ' + _who(who)
-              + 'The change must be subtle and natural, like a real moment captured by the camera, '
-                'and the person must still be clearly recognizable as the same person.')
+    if re.search(r'歳|才|若|老|年齢|年をと|子どもの頃|age|young|old', what, re.I):
+        # 年齢を変える（例「20歳くらいの顔にする」）：年齢だけ変えて、本人らしさは残す
+        prompt = (KEEP.replace('identity, age, ', 'identity, ').replace('the same people with the same faces, identity', 'the same people with the same identity')
+                  + f'Only change the apparent age of the face as requested: {desc}. ' + _who(who)
+                  + 'Keep the same bone structure, eye shape, nose, mouth and distinctive features, so that it clearly looks like '
+                    'the same person at that age, with natural, realistic skin.')
+    else:
+        prompt = (KEEP.replace('the same people with the same faces, identity', 'the same people with the same identity and facial features')
+                  + f'Only change the facial expression to: {desc}. ' + _who(who)
+                  + 'The change must be subtle and natural, like a real moment captured by the camera, '
+                    'and the person must still be clearly recognizable as the same person.')
     w, h = _size(img, size)
     return _run(prompt, [img], w, h, n, seed, 'face')
 
@@ -300,7 +357,7 @@ def combine(photos, what='みんなで並んで、カメラに向かって笑っ
     background：背景にしたい写真の番号（例 9）。なければ what の文章どおりの場所になる
     aspect：'4:3'（横長）・'3:4'（縦長）・'16:9'・'1:1' など"""
     nums = list(photos) + ([background] if background else [])
-    assert 2 <= len(nums) <= 16, '写真は2〜16枚にしてください'
+    assert 2 <= len(nums) <= MODELS[MODEL]['max_refs'], f'写真は2〜{MODELS[MODEL]["max_refs"]}枚にしてください'
     imgs = [_photo(k) for k in nums]
     people = ', '.join(f'the person from <Picture {i + 1}>' for i in range(len(photos)))
     prompt = (f'Create one new realistic photograph that shows {people} together in the same scene. '
