@@ -314,7 +314,7 @@ def _who(who):
 
 # ---------- 1. 表情を変える ----------
 
-def face(photo, what='笑顔', who=None, n=2, seed=0, size='high'):
+def face(photo, what='笑顔', who=None, n=1, seed=0, size='high'):
     """表情だけ変える。what は「笑顔」「目を開ける」「カメラ目線」「口を閉じる」「驚き」など（FACE の一覧）、
     または自由な日本語・英語。「20歳くらいの顔にする」のように年齢も変えられる。who で一人だけに：例 who='the little girl on the left'（英語で、写真の中の位置や服で）"""
     img = _photo(photo)
@@ -336,7 +336,7 @@ def face(photo, what='笑顔', who=None, n=2, seed=0, size='high'):
 
 # ---------- 2. 服・背景・小物を変える／消す ----------
 
-def change(photo, what, who=None, n=2, seed=0, size='high'):
+def change(photo, what, who=None, n=1, seed=0, size='high'):
     """服・背景・小物を変える、写り込んだものを消す。what の例：
     「服を赤い着物にする」「背景を夏の海にする」「後ろの知らない人を消す」「手に風船を持たせる」"""
     img = _photo(photo)
@@ -350,7 +350,7 @@ def change(photo, what, who=None, n=2, seed=0, size='high'):
 
 # ---------- 2b. 服の写真を着せる（前の着せ替えノートから移したもの） ----------
 
-def wear(photo, clothes, who=None, what=None, n=2, seed=0, size='high'):
+def wear(photo, clothes, who=None, what=None, n=1, seed=0, size='high'):
     """服の写真を、そのまま着せる。
     photo：着せる人の写真の番号 / clothes：服の写真の番号（上と下を別々に着せるなら [5, 6] のように並べる）
     服の写真は、平置き・ハンガー・通販のモデル写真・別の人が着ている写真のどれでもOK
@@ -373,7 +373,7 @@ def wear(photo, clothes, who=None, what=None, n=2, seed=0, size='high'):
 # ---------- 3. 何人かの写真を1枚にまとめる ----------
 
 def combine(photos, what='みんなで並んで、カメラに向かって笑っている家族写真', background=None,
-            aspect='4:3', n=2, seed=0, size='high'):
+            aspect='4:3', n=1, seed=0, size='high'):
     """別々の写真に写っている人を、1枚の写真にまとめる（2〜16枚）。
     photos：写真の番号のリスト 例 [1, 4, 7]。それぞれの写真の主役の人が、同じ写真に入る
     background：背景にしたい写真の番号（例 9）。なければ what の文章どおりの場所になる
@@ -413,7 +413,7 @@ STYLES = {
 }
 
 
-def style(photo, what='絵本風', n=2, seed=0, size='high'):
+def style(photo, what='絵本風', n=1, seed=0, size='high'):
     """写真全体の雰囲気を変える。what は STYLES の一覧（絵本風・アニメ風・水彩画・モノクロ・夕焼け・雪・桜 など）か、自由な文章"""
     img = _photo(photo)
     desc = STYLES.get(what.strip(), what)
@@ -425,7 +425,7 @@ def style(photo, what='絵本風', n=2, seed=0, size='high'):
 
 # ---------- 5. 文章だけで作る ----------
 
-def create(what, aspect='4:3', n=2, seed=0, size='high'):
+def create(what, aspect='4:3', n=1, seed=0, size='high'):
     """写真を使わず、文章だけで1枚作る（実在の家族の顔にはならない）。
     詳しく書くほどよい。英語がいちばん得意（日本語でも読めます）"""
     prompt = (f'{what}. A highly detailed, realistic, natural-looking photograph with accurate lighting, '
@@ -436,7 +436,7 @@ def create(what, aspect='4:3', n=2, seed=0, size='high'):
 
 # ---------- 自由に（英語の指示をそのまま） ----------
 
-def edit(photos, prompt, aspect=None, n=2, seed=0, size='high'):
+def edit(photos, prompt, aspect=None, n=1, seed=0, size='high'):
     """英語の指示をそのまま使う。写真は <Picture 1>, <Picture 2> … の順。
     コツ：残すもの → 変えるもの → できあがりの全体の様子 の順に詳しく書く"""
     nums = [photos] if isinstance(photos, int) else list(photos)
