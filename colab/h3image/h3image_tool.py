@@ -264,7 +264,7 @@ def _run(prompt, images, width, height, n, seed, label):
     from PIL import Image
     from IPython.display import display
     _load()
-    _check(prompt)
+ #   _check(prompt)
     assert len(images) <= MODELS[MODEL]['max_refs'], f'{MODELS[MODEL]["name"]} で使える写真は {MODELS[MODEL]["max_refs"]} 枚までです'
     os.makedirs(OUT, exist_ok=True)
     outs = []
