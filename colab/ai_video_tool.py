@@ -1,4 +1,9 @@
-# ai_video_tool.py — 写真1枚から、AI（Wan 2.2）で数秒の動画を作って、全部のコマで立体になるループ動画にする（Colab用）
+# ai_video_tool.py — 写真1枚から、AIで数秒の動画を作って、全部のコマで立体になるループ動画にする（Colab・RunPod用）
+#   AIは3つから選べる
+#     h3    ：MiniMax H3（2026年・おすすめ）。公開されている動画AIでいちばん評価が高い。音つき・5〜15秒・短い辺768。
+#             RunPod の A100 80GB（RAM 150GB以上・Container Disk 200GB）が必要
+#     small ：Wan 2.2 TI2V-5B（これまで）。L4で動く
+#     large ：Wan 2.2 I2V-A14B（これまで）
 #
 # 使い方は colab/ai_video_colab.ipynb を開いて上から実行するだけ。
 # ・写真はその場でアップロード（Googleドライブにはさわらない）
@@ -17,9 +22,11 @@ IN_DIR, OUT_DIR = '/content/ai_in', '/content/ai_out'
 IMG_EXT = ('.jpg', '.jpeg', '.png', '.heic', '.heif', '.webp')
 
 MODELS = {
-    'small': dict(name='小さめ（TI2V-5B・L4で1本20〜25分くらい）', repo='Wan-AI/Wan2.2-TI2V-5B-Diffusers',
+    'h3':    dict(name='H3（いちばん高品質・おすすめ。音つき。RunPod A100 80GB が必要）', repo='MiniMaxAI/MiniMax-H3',
+                  short=768, fps=24),
+    'small': dict(name='Wan 2.2 小さめ（これまで・TI2V-5B・L4で1本20〜25分くらい）', repo='Wan-AI/Wan2.2-TI2V-5B-Diffusers',
                   area=704 * 1280, frames=121, fps=24, steps=40, cfg=5.0),
-    'large': dict(name='大きめ（I2V-A14B・1本30分以上。GPUはA100がおすすめ）', repo='Wan-AI/Wan2.2-I2V-A14B-Diffusers',
+    'large': dict(name='Wan 2.2 大きめ（これまで・I2V-A14B・1本30分以上。GPUはA100）', repo='Wan-AI/Wan2.2-I2V-A14B-Diffusers',
                   area=480 * 832, frames=81, fps=16, steps=40, cfg=3.5),
 }
 PRESETS = [
@@ -38,8 +45,38 @@ try:
 except Exception:
     pass
 
+# H3 で作る長さ（秒）→ コマ数（H3は「17の倍数＋5」コマ・24コマ/秒・5〜15秒）
+H3_LENGTHS = {5: 124, 10: 243, 14: 345}
+H3_CACHE = '/root/h3cache'   # H3のダウンロード（約130GB）は、Global volume（無料100GB）に入らないのでPodの中に置く
+
 _pipe = None
 _key = None
+
+
+def _machine():
+    """(GPUのメモリGB, RAMのGB, H3置き場の空きGB)"""
+    import torch
+    gb = torch.cuda.get_device_properties(0).total_memory / 2**30 if torch.cuda.is_available() else 0
+    ram = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') / 2**30
+    os.makedirs(H3_CACHE, exist_ok=True)
+    import shutil
+    free = shutil.disk_usage(H3_CACHE).free / 2**30
+    return gb, ram, free
+
+
+def _check_h3():
+    gb, ram, free = _machine()
+    import glob
+    have = sum(os.path.getsize(p) for p in glob.glob(f'{H3_CACHE}/**', recursive=True) if os.path.isfile(p)) / 2**30
+    bad = []
+    if gb < 75:
+        bad.append(f'GPUのメモリが {gb:.0f}GB です（80GBが必要。RunPodで A100 80GB を選ぶ）')
+    if ram < 110:
+        bad.append(f'RAMが {ram:.0f}GB です（150GB以上が安心。ColabのA100はRAMが足りないので RunPod で使う）')
+    if free + have < 140:
+        bad.append(f'ディスクの空きが {free:.0f}GB です（Podの「Edit Template」で Container Disk を 200GB にする）')
+    if bad:
+        raise RuntimeError('H3は、この環境では動かせません：' + '／'.join(bad) + '。Wan 2.2 を選べば今のままでも作れます')
 
 
 def _load(key, log):
@@ -48,12 +85,30 @@ def _load(key, log):
     if _key == key and _pipe is not None:
         return _pipe
     import torch
-    from diffusers import WanImageToVideoPipeline, AutoencoderKLWan
     if _pipe is not None:
         _pipe = None
         gc.collect()
         torch.cuda.empty_cache()
     m = MODELS[key]
+    if key == 'h3':
+        _check_h3()
+        os.environ['HF_HUB_CACHE'] = H3_CACHE
+        os.environ['HF_XET_HIGH_PERFORMANCE'] = '1'
+        try:
+            import huggingface_hub.constants as C
+            C.HF_HUB_CACHE = H3_CACHE
+        except Exception:
+            pass
+        from diffusers import ComponentsManager, ModularPipeline
+        log('AI「H3」を準備中…（初回はダウンロードに10〜20分。約130GB）')
+        # 動画を作る部品と文章を読む部品は、それぞれ約62GBで、80GBのGPUに一度に載らない。使う瞬間だけGPUに載せる
+        manager = ComponentsManager()
+        manager.enable_auto_cpu_offload(device='cuda', memory_reserve_margin='12GB')
+        p = ModularPipeline.from_pretrained(m['repo'], components_manager=manager)
+        p.load_components(workflow='fl2va', dtype=torch.bfloat16)
+        _pipe, _key = p, key
+        return p
+    from diffusers import WanImageToVideoPipeline, AutoencoderKLWan
     log(f'AI「{m["name"]}」を準備中…（初回はダウンロードに10分以上かかることがあります）')
     vae = AutoencoderKLWan.from_pretrained(m['repo'], subfolder='vae', torch_dtype=torch.float32)
     p = WanImageToVideoPipeline.from_pretrained(m['repo'], vae=vae, torch_dtype=torch.bfloat16)
@@ -75,6 +130,54 @@ def _size(img, pipe, area):
     return w, h
 
 
+def _h3_size(img, short=768):
+    """写真の縦横比のまま、短い辺を768にする（32の倍数。長い辺は1344まで）"""
+    r = img.width / img.height
+    if r >= 1:
+        h = short
+        w = min(1344, int(round(h * r / 32)) * 32)
+    else:
+        w = short
+        h = min(1344, int(round(w / r / 32)) * 32)
+    return w, h
+
+
+def _add_audio(mp4, audio, rate):
+    """H3が作った音を、動画に入れる"""
+    import scipy.io.wavfile as wav
+    a = audio.float().cpu().numpy() if hasattr(audio, 'cpu') else np.asarray(audio, np.float32)
+    a = np.squeeze(a)
+    if a.ndim == 2 and a.shape[0] in (1, 2):
+        a = a.T
+    wavp = mp4[:-4] + '.wav'
+    wav.write(wavp, int(rate), (np.clip(a, -1, 1) * 32767).astype(np.int16))
+    tmp = mp4[:-4] + '_a.mp4'
+    r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', mp4, '-i', wavp, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
+                        '-shortest', '-movflags', '+faststart', tmp])
+    if r.returncode == 0:
+        os.replace(tmp, mp4)
+    os.remove(wavp)
+
+
+def _gen_h3(pipe, img, prompt, loop, seconds, log, t0):
+    """H3で動画（と音）を作る。ループなら最初と最後を同じ写真にする"""
+    import torch
+    w, h = _h3_size(img)
+    img = img.resize((w, h), Image.LANCZOS)
+    n = H3_LENGTHS.get(seconds, 124)
+    log(f'動画を作っています…（{w}×{h}・約{n / 24:.0f}秒・音つき。A100で10〜20分くらい）')
+    kw = dict(prompt=prompt, image=img, num_frames=n, height=h, width=w,
+              generator=torch.Generator().manual_seed(0), output=['videos', 'audio', 'sampling_rate'], output_type='np')
+    if loop:
+        kw['last_image'] = img
+    r = pipe(**kw)
+    v = r['videos'][0]
+    frames = np.asarray(v) if not isinstance(v, list) else np.stack([np.asarray(f) for f in v])
+    if frames.dtype != np.uint8:
+        frames = (np.clip(frames.astype(np.float32), 0, 1) * 255).round().astype(np.uint8)
+    return frames, r['audio'][0], r['sampling_rate']
+
+
 def _write_mp4(frames, path, fps):
     h, w = frames.shape[1:3]
     p = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{w}x{h}',
@@ -85,11 +188,22 @@ def _write_mp4(frames, path, fps):
     p.wait()
 
 
-def generate(path, key, prompt, loop, log, box):
+def generate(path, key, prompt, loop, log, box, seconds=5):
     m = MODELS[key]
     t0 = time.time()
     img = ImageOps.exif_transpose(Image.open(path)).convert('RGB')
     pipe = _load(key, log)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    if key == 'h3':
+        frames, audio, rate = _gen_h3(pipe, img, prompt, loop, seconds, log, t0)
+        mp4 = os.path.join(OUT_DIR, f'{stem}_h3_ai.mp4')
+        _write_mp4(frames, mp4, m['fps'])
+        try:
+            _add_audio(mp4, audio, rate)
+        except Exception as e:
+            log(f'音を入れられませんでした（動画はできています）：{e}')
+        log(f'AIの動画ができました：{mp4}（{(time.time() - t0) / 60:.0f}分）')
+        return _finish(frames, mp4, f'{stem}_h3', m['fps'], loop, log, box, t0)
     w, h = _size(img, pipe, m['area'])
     img = img.resize((w, h), Image.LANCZOS)
 
@@ -113,11 +227,14 @@ def generate(path, key, prompt, loop, log, box):
         frames = pipe(**kw).frames[0]
     frames = (np.clip(np.asarray(frames), 0, 1) * 255).round().astype(np.uint8)
 
-    stem = os.path.splitext(os.path.basename(path))[0]
     mp4 = os.path.join(OUT_DIR, f'{stem}_ai.mp4')
     _write_mp4(frames, mp4, m['fps'])
     log(f'AIの動画ができました：{mp4}（{(time.time() - t0) / 60:.0f}分）')
+    return _finish(frames, mp4, stem, m['fps'], loop, log, box, t0)
 
+
+def _finish(frames, mp4, stem, fps, loop, log, box, t0):
+    """切り抜き・奥行きをつけて、立体になる 〜_ai_3d.mp4 にして、ダウンロードする"""
     import loop_tool as lt
     import depth3d
     log('人物を切り抜いています…')
@@ -125,7 +242,7 @@ def generate(path, key, prompt, loop, log, box):
     if loop:
         frames, a = lt.loop_blend(frames, a)
     out = os.path.join(OUT_DIR, f'{stem}_ai_3d.mp4')
-    depth3d.encode_3d(frames, a, out, m['fps'], log, loop)
+    depth3d.encode_3d(frames, a, out, fps, log, loop)
     log(f'完了しました：{out}（合計 {(time.time() - t0) / 60:.0f}分）')
 
     try:
@@ -178,6 +295,13 @@ def start():
                       layout=W.Layout(width='520px', height='70px'))
     model = W.Dropdown(options=[(v['name'], k) for k, v in MODELS.items()], description='AI',
                        layout=W.Layout(width='520px'))
+    try:                                     # 80GBのGPUとRAMが足りれば、はじめから H3（おすすめ）を選んでおく
+        gb, ram, _ = _machine()
+        model.value = 'h3' if gb >= 75 and ram >= 110 else 'small'
+    except Exception:
+        model.value = 'small'
+    length = W.Dropdown(options=[('5秒', 5), ('10秒', 10), ('14秒', 14)], value=5,
+                        description='長さ（H3）', layout=W.Layout(width='260px'))
     loop = W.Checkbox(value=True, description='ループにする（最初と最後を元の写真にする）', indent=False)
     go = W.Button(description='動画を作る', button_style='success', layout=W.Layout(width='200px'))
     box = W.Output()
@@ -199,8 +323,8 @@ def start():
     def run(_):
         prompt = text.value.strip() or preset.value or PRESETS[0][1]
         try:
-            generate(os.path.join(IN_DIR, photo.value), model.value, prompt, loop.value, log, box)
+            generate(os.path.join(IN_DIR, photo.value), model.value, prompt, loop.value, log, box, length.value)
         except Exception as e:
             log(f'失敗しました：{e}')
     go.on_click(run)
-    display(W.VBox([photo, preview, preset, text, model, loop, go, box]))
+    display(W.VBox([photo, preview, preset, text, model, length, loop, go, box]))

@@ -1,6 +1,7 @@
 # pop_tool.py — 写真から、アプリ用の「〜_pop.png」を作る（Colab用）
 #   左半分＝写真、右半分＝ 赤:奥行き上位8bit / 緑:奥行き下位8bit / 青:切り抜き
-#   切り抜き：BiRefNet_HR（顔の範囲で欠けた所は埋める。顔の範囲はPNGに書いておき、アプリが顔の形に使う）
+#   切り抜き：BiRefNet-V2（2026年11月・おすすめ）か BiRefNet_HR（これまで）。start(cut='v2') のように選ぶ
+#     （顔の範囲で欠けた所は埋める。顔の範囲はPNGに書いておき、アプリが顔の形に使う）
 #   奥行き：Depth Pro 2（Apple・2026年11月。くっきり・写真のカメラ情報も使う）か Depth-Anything-V2-Large（これまで）
 #     start(depth='pro2', size='l') のように選ぶ。Depth Pro 2 の学習済みデータは研究目的の利用条件
 #
@@ -20,6 +21,7 @@ LONG_SIDE = 6144     # 出力の長辺の上限。これ以下の写真（スマ
 MODEL_SIZE = 2048    # 切り抜きAIに入れる大きさ
 DEPTH_SIZE = 1022    # 奥行きAIに入れる大きさ（14の倍数）
 SKIP_DONE = True     # もうできている写真は飛ばす
+CUT_AI = 'v2'        # 切り抜きAI：'v2'（BiRefNet-V2・おすすめ）か 'hr'（BiRefNet_HR・これまで）
 DEPTH_AI = 'pro2'    # 'pro2'（Depth Pro 2）か 'v2'（Depth-Anything-V2-Large）
 PRO2_SIZE = 'l'      # Depth Pro 2 の大きさ：'s'・'b'・'l'（おすすめ）・'h'（最大）
 FACE_FIX = True     # 顔の範囲は切り抜きで消さない（横顔の鼻や、肌と背景が似ている所が欠けないように）
@@ -92,9 +94,23 @@ def _models():
     import torch
     from transformers import AutoModelForImageSegmentation, AutoImageProcessor, AutoModelForDepthEstimation
     if _cut is None:
-        print('切り抜きAI（BiRefNet_HR）を準備中…')
-        _cut = AutoModelForImageSegmentation.from_pretrained('ZhengPeng7/BiRefNet_HR', trust_remote_code=True)
-        _cut = _cut.eval().cuda().half()
+        if CUT_AI == 'v2':
+            # BiRefNet-V2（DINOv3を土台にした新しい版）。float16 だと結果が壊れるので float32 のまま使う
+            #（GPUの上では、中で自動的に bfloat16 で計算してくれる）。入れる大きさを MODEL_SIZE にそろえる
+            print('切り抜きAI（BiRefNet-V2）を準備中…')
+            _cut = AutoModelForImageSegmentation.from_pretrained('ZhengPeng7/BiRefNet-V2-HRSOD', trust_remote_code=True)
+            try:
+                _cut.config.size = [MODEL_SIZE, MODEL_SIZE]
+                _cut.config.ir_size = [MODEL_SIZE, MODEL_SIZE]
+            except Exception:
+                pass
+            _cut = _cut.eval().cuda()
+            _cut._half = False
+        else:
+            print('切り抜きAI（BiRefNet_HR）を準備中…')
+            _cut = AutoModelForImageSegmentation.from_pretrained('ZhengPeng7/BiRefNet_HR', trust_remote_code=True)
+            _cut = _cut.eval().cuda().half()
+            _cut._half = True
     if _depth is None and DEPTH_AI == 'v2':
         print('奥行きAI（Depth-Anything-V2-Large）を準備中…')
         name = 'depth-anything/Depth-Anything-V2-Large-hf'
@@ -109,9 +125,12 @@ def _mask(img):
     cut, _ = _models()
     tf = T.Compose([T.Resize((MODEL_SIZE, MODEL_SIZE)), T.ToTensor(),
                     T.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])])
-    x = tf(img).unsqueeze(0).cuda().half()
+    x = tf(img).unsqueeze(0).cuda()
+    if getattr(cut, '_half', True):
+        x = x.half()
     with torch.no_grad():
         p = cut(x)[-1].sigmoid()[0, 0].float().cpu().numpy()
+    p = np.nan_to_num(p, nan=0.0)
     m = Image.fromarray((p * 255).astype(np.uint8)).resize(img.size, Image.BILINEAR)
     return np.asarray(m)
 
@@ -191,6 +210,7 @@ def make_pop(src_path, out_path):
     out.paste(Image.fromarray(right, 'RGB'), (w, 0))
     info = PngImagePlugin.PngInfo()
     info.add_text('Software', 'pop-photo-room')
+    info.add_text('pop-cut-ai', 'birefnet-v2' if CUT_AI == 'v2' else 'birefnet-hr')
     info.add_text('pop-depth-ai', 'depth-pro-2' if DEPTH_AI == 'pro2' else 'depth-anything-v2')
     # 顔の範囲（写真の幅・高さに対する割合）。アプリは、ここだけふくらみを弱めて奥行きAIの形を出す
     info.add_text('pop-heads', json.dumps([{'cx': round(cx / w, 5), 'cy': round(cy / h, 5), 'rx': round(rx / w, 5),
@@ -200,10 +220,13 @@ def make_pop(src_path, out_path):
     out.save(out_path, pnginfo=info, compress_level=6)
 
 
-def start(upload=False, depth=None, size=None, face=None):
+def start(upload=False, depth=None, size=None, face=None, cut=None):
     """depth：'pro2'（Depth Pro 2）か 'v2'（Depth-Anything-V2-Large）。size：Depth Pro 2 の大きさ 's'・'b'・'l'・'h'
-    face：True なら顔の範囲は切り抜きで消さない"""
-    global DEPTH_AI, PRO2_SIZE, _pro2, FACE_FIX
+    face：True なら顔の範囲は切り抜きで消さない
+    cut：切り抜きAI。'v2'（BiRefNet-V2・おすすめ）か 'hr'（BiRefNet_HR・これまで）"""
+    global DEPTH_AI, PRO2_SIZE, _pro2, FACE_FIX, CUT_AI, _cut
+    if cut and cut != CUT_AI:
+        CUT_AI, _cut = cut, None
     if face is not None:
         FACE_FIX = bool(face)
     if depth:
