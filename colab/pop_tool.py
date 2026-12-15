@@ -44,6 +44,61 @@ def _run(cmd):
         raise RuntimeError(f'部品を入れられませんでした：{" ".join(cmd[:6])}…\n{tail}')
 
 
+def _fetch_pro2_weights(preset):
+    """Depth Pro 2 の学習済みデータ（Hは約3GB）を、通信が切れても続きから自動で取り直してダウンロードする
+    （ライブラリ任せだと途中で切れたら最初からやり直しになり、エラーで止まってしまうため）"""
+    import time, urllib.request, torch
+    from pathlib import Path
+    from depth_pro_2.model import PRESETS
+    cfg = PRESETS[preset]
+    folder = Path(torch.hub.get_dir()) / 'checkpoints'
+    folder.mkdir(parents=True, exist_ok=True)
+    for url in [cfg.checkpoint_uri, cfg.fov_checkpoint_uri]:
+        if not url:
+            continue
+        dst = folder / url.rsplit('/', 1)[-1]
+        if dst.exists():
+            continue
+        part = dst.with_name(dst.name + '.part')
+        total, fails, last = None, 0, -1
+        while True:
+            have = part.stat().st_size if part.exists() else 0
+            try:
+                req = urllib.request.Request(url, headers={'Range': f'bytes={have}-'} if have else {})
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    if have and r.status != 206:      # 続きからに対応していないときは最初から
+                        have = 0
+                    size = r.headers.get('Content-Length')
+                    total = have + int(size) if size else total
+                    with open(part, 'ab' if have else 'wb') as f:
+                        while True:
+                            buf = r.read(8 << 20)
+                            if not buf:
+                                break
+                            f.write(buf)
+                            have += len(buf)
+                            if total:
+                                pct = have * 100 // total
+                                if pct // 10 != last // 10:
+                                    print(f'  学習済みデータ {dst.name}：{have / 2**30:.2f} / {total / 2**30:.2f} GB（{pct}%）')
+                                last = pct
+                if total is None or have >= total:
+                    part.rename(dst)
+                    break
+                raise ConnectionError('途中で切れました')
+            except Exception as e:
+                if getattr(e, 'code', None) == 416:          # もう全部そろっていた
+                    part.rename(dst)
+                    break
+                fails += 1
+                if fails > 20:
+                    raise RuntimeError(f'学習済みデータを何度やってもダウンロードできませんでした（{e}）。少し待ってからもう一度実行してください。'
+                                       '途中まで取れた分は残っているので、続きから再開します') from e
+                wait = min(60, 5 * fails)
+                print(f'  通信が切れました（{type(e).__name__}）。{wait}秒後に続きから再開します…（{fails}回目）')
+                time.sleep(wait)
+
+
 def _pro2_model():
     """Depth Pro 2 を入れて読み込む（初回は数分）"""
     global _pro2, _pro2_long
@@ -63,6 +118,7 @@ def _pro2_model():
         bf16 = torch.cuda.get_device_capability(0)[0] >= 8      # T4 は bfloat16 に非対応なので float16
         _pro2_long = 2048 if mem >= 20 else 1536
         print(f'奥行きAI（Depth Pro 2・{PRO2_SIZE.upper()}）を準備中…（GPU：{p.name}・写真は長い辺 {_pro2_long} で計算）')
+        _fetch_pro2_weights(f'depthpro2-{PRO2_SIZE}')
         _pro2 = create_model_and_transforms(f'depthpro2-{PRO2_SIZE}',
                                             precision=torch.bfloat16 if bf16 else torch.float16)
     return _pro2
