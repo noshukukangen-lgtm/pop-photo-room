@@ -152,7 +152,7 @@ function place(){
   mesh.lookAt(eye);
 }
 function show(){ place(); mesh.visible = true; draw(); }
-function close(){ mesh.visible = false; dragT = null; }
+function close(){ mesh.visible = false; dragT = null; if (A.saveVR180Pos) A.saveVR180Pos(); }
 
 function pause(){
   const v = video();

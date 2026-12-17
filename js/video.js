@@ -379,8 +379,21 @@ A.videoLib = {
 let vr = null;
 const vrPos = new THREE.Vector3(), vrFwd = new THREE.Vector3();
 
+// 見ていた場所を、動画ごとに覚えておく（次に出したときもそこから）
+const POS_KEY = 'popVR180Pos';
+const readPos = () => { try { return JSON.parse(localStorage.getItem(POS_KEY) || '{}'); } catch (e) { return {}; } };
+function savePos(){
+  if (!vr || !vr.libId || !vr.started) return;
+  const all = readPos(), t = vr.v.currentTime || 0;
+  all[vr.libId] = +t.toFixed(1);
+  try { localStorage.setItem(POS_KEY, JSON.stringify(all)); } catch (e) {}
+}
+setInterval(() => { if (vr && !vr.v.paused) savePos(); }, 5000);
+A.saveVR180Pos = savePos;
+
 function clearVR180(){
   if (!vr) return;
+  savePos();
   A.scene.remove(vr.group);
   vr.group.children.forEach(m => { m.geometry.dispose(); m.material.dispose(); });
   vr.tex.dispose();
@@ -461,10 +474,17 @@ async function loadVR180(file, opened, name, libId){
     group.add(mesh);
   });
   A.scene.add(group);
-  vr = { group, v, tex, needYaw: true, libId };
+  vr = { group, v, tex, needYaw: true, libId, started: false };
+  // 前に見ていた場所から続ける（動画ごとに覚えておく。終わり近くまで見ていたら最初から）
+  const at = libId && readPos()[libId];
+  if (at > 5 && isFinite(v.duration) && at < v.duration - 5){
+    try { v.currentTime = at; } catch (e) {}
+    vr.started = true;
+    A.note(`VR180：前に見ていた ${Math.floor(at / 60)}分${String(Math.floor(at % 60)).padStart(2, '0')}秒 から続けます`);
+  }
   // VRに入る前は音なしで。VRに入ったら最初から音つきで流す
   v.play().catch(() => {});
-  if (renderer.xr.isPresenting){ v.currentTime = 0; playWithSound(v); }
+  if (renderer.xr.isPresenting){ if (!vr.started) v.currentTime = 0; vr.started = true; playWithSound(v); }
   const eyeW = v.videoWidth / 2;
   const eyeH = packed ? v.videoHeight * 2 / 3 : v.videoHeight;
   status.textContent = 'VR180の動画を読み込みました。START AR を押すと、撮ったときの位置に人が見えます（音も出ます）。';
@@ -524,11 +544,12 @@ renderer.xr.addEventListener('sessionstart', () => {
     if (m.userData.sound){ m.userData.video.currentTime = 0; playWithSound(m.userData.video); }
     else m.userData.video.play().catch(() => {});
   }
-  if (vr){ vr.v.currentTime = 0; playWithSound(vr.v); vr.needYaw = true; }
+  // VR180：初めてVRで見るときだけ最初から。VRを出て入り直したときは、止めたところから続ける
+  if (vr){ if (!vr.started) vr.v.currentTime = 0; vr.started = true; playWithSound(vr.v); vr.needYaw = true; }
 });
 // VRから出たら、VR180の音は止める
 renderer.xr.addEventListener('sessionend', () => {
-  if (vr){ vr.v.muted = true; }
+  if (vr){ vr.v.muted = true; savePos(); }
   for (const m of photos) if (m.userData.sound) m.userData.video.muted = true;
 });
 
