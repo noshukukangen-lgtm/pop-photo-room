@@ -93,6 +93,7 @@
   <div class="help">
     <b>PNGはすべてColabで作ったデータとして、AIを使わずに高精細の切り抜き・奥行きのまま読み込みます</b>（JPGなど普通の写真と混ぜて選んでもOK）<br>
     <b>動画</b>：Colabの loop_tool で作った「〜_loop.webm」は写真と同じように置けて、ずっとくり返し再生されます。VR180（〜_vr180_packed.mp4 など）は、名前が変わっていても動画の形で見分けます<br>
+    <b>VR180の一時停止と場所選び</b>：手のひらを顔に向けて出る「⏸」をもう片方の人差し指で触る（コントローラーなら何も指さずに A か X）と止まり、目の前に黄色いシークバーが出ます。バーを指でなぞるか、光線でつまんだまま横に動かすと好きな場所へ。「▶ 再生」か「⏸」ボタンでまた動き出し、バーは消えます<br>
     <b>動画の色</b>：白っぽく飛んで見えるときは、調整パネルの「動画・動き」ページで「動画の明るさ」を下げる、「動画の濃さ」「動画の鮮やかさ」を上げると、色が濃くなります（動画だけに効きます）<br>
     <b>調整パネル</b>：上のタブ「部屋・写真・動画・動き・手・表示」でページを切り替えます。<b>部屋の切り替え・取り囲む（並べ直す）・動画ライブラリ・全部消す（今の部屋の分）は「部屋」ページ</b>にあります。下の「このページを初期値に」は、そのページの項目だけ戻します<br>
     <b>部屋の切り替え</b>：写真・動画・立体人物の置き方を、部屋ごとに分けて保存できます（リビング用・寝室用など）。上の「部屋」で選ぶと切り替わり、新しく選んだ写真は今の部屋に入ります。VRの中では調整パネル→「部屋」→「部屋：○○」の「切り替え・追加」から、VRを出ずに切り替え・新しい部屋を作る・× を2回で部屋ごと消すができます。<b>写真をつかんだまま別の部屋を押すと、その写真を持っていけます</b>。部屋ごとに目印も別なので、本当に別の部屋（リビングと寝室など）で使っても、それぞれの場所に戻ります。名前の変更はVRを出た画面で<br>
@@ -146,7 +147,7 @@ try {
   if (/^[\w.-]{1,40}$/.test(t)) V = t;
 } catch (e) {}
 document.getElementById('ver').textContent = '版 ' + V;
-for (const f of ['core', 'ai', 'photo', 'load', 'planes', 'xr', 'storage', 'face', 'follow', 'video', 'library', 'idle', 'splat', 'vidcolor', 'handcut', 'occlude', 'trash', 'rooms', 'backup', 'hires', 'photolib']){
+for (const f of ['core', 'ai', 'photo', 'load', 'planes', 'xr', 'storage', 'face', 'follow', 'video', 'library', 'idle', 'splat', 'vidcolor', 'handcut', 'occlude', 'trash', 'rooms', 'backup', 'hires', 'photolib', 'vrseek']){
   await import(`./js/${f}.js?v=${V}`);
 }
 window.appStarted = true;

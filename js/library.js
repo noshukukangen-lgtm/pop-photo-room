@@ -395,7 +395,9 @@ renderer.render = (s, cam) => {
       pRay.ray.origin.setFromMatrixPosition(c.matrixWorld);
       pRay.ray.direction.set(0, 0, -1).applyMatrix4(pRot);
       const hit = pRay.intersectObjects(A.photos, false)[0];
-      if (hit && togglePause(hit.object)){
+      // 動画を指していれば、その動画を止める／動かす。何も指していないときは、VR180 を止める／動かす（止めるとシークバーが出る）
+      const done = hit ? togglePause(hit.object) : !!(A.vr180Toggle && A.vr180Toggle());
+      if (done){
         try { const h = gp.hapticActuators; h && h[0] && h[0].pulse(0.4, 40); } catch (e) {}
       }
     });

@@ -434,6 +434,13 @@ const controllers = [0,1].map(i => {
       }
       // スクロールできる一覧（写真・動画ライブラリ）は、離したときに押したことにする（つまんで上下に動かすとスクロール）
       const sp = ph && ph.object !== panel && others.find(p => p.mesh === ph.object);
+      // つまんだまま横に動かす所（VR180のシークバーなど）：つまんでいる間、光線の先についてくる
+      if (sp && sp.dragArea && sp.dragArea(ph.uv)){
+        slides[i] = { p: sp };
+        sp.dragMove(ph.uv, i);
+        buzz(c, 0.3, 30);
+        return;
+      }
       if (sp && sp.scrollArea && sp.scrollArea(ph.uv)){
         sp.scrollStop();
         scrolls[i] = { p: sp, uv: ph.uv.clone(), last: ph.uv.y, moved: 0, dragging: false, vel: 0 };
@@ -462,6 +469,13 @@ const controllers = [0,1].map(i => {
 
   c.addEventListener('selectend', () => {
     const other = controllers[1 - i];
+    if (slides[i]){
+      const sl = slides[i];
+      slides[i] = null;
+      if (sl.p.mesh.visible) sl.p.dragEnd(i);
+      buzz(c, 0.2, 20);
+      return;
+    }
     if (scrolls[i]){
       const sv = scrolls[i];
       scrolls[i] = null;
@@ -499,9 +513,19 @@ const controllers = [0,1].map(i => {
 const drags = [null, null];
 // 一覧のスクロール（つまんで上下に動かす）
 const scrolls = [null, null];
+// つまんだまま横に動かしている所（VR180のシークバーなど）
+const slides = [null, null];
 const SCROLL_START = 24;   // これだけ（キャンバスのピクセル）動かしたらスクロールにする。小さい手ぶれは押したことにする
 function updateScrolls(dt){
   controllers.forEach((c, i) => {
+    const sl = slides[i];
+    if (sl){
+      if (!sl.p.mesh.visible){ slides[i] = null; return; }
+      setRay(c);
+      const hit = raycaster.intersectObject(sl.p.mesh, false)[0];
+      if (hit) sl.p.dragMove(hit.uv, i);
+      return;
+    }
     const sv = scrolls[i];
     if (sv){
       if (!sv.p.mesh.visible){ scrolls[i] = null; return; }
@@ -686,6 +710,7 @@ function joint(h, name){
   const j = h.joints && h.joints[name];
   return j && j.visible ? j.position : null;
 }
+A.handJoint = (i, name) => joint(hands[i], name);   // ほかの部品（vrseek.js）から指先の位置を見るため
 const handQ = new THREE.Quaternion();
 const hv = { a: new THREE.Vector3(), b: new THREE.Vector3(), n: new THREE.Vector3(), s: new THREE.Vector3(), f: new THREE.Vector3() };
 const bodyCam = new THREE.Vector3(), bodyDir = new THREE.Vector3();
@@ -729,6 +754,7 @@ function updateHands(){
 //   歯車を触ったまま 1.5秒 長押しすると、VRを出る（0.4秒たつと歯車のまわりに赤い輪が出て、一周したら出る）
 //   コントローラーでは、スティックの押し込みを 1.5秒 長押しすると VRを出る
 //   「写真が歩いてくる」が ON のときは、歯車の指先側に「一時停止」ボタンも出る（⏸ 止める／▶ 歩き出す）
+//   VR180の動画が出ているときは、同じ場所に VR180 の一時停止ボタンが出る（止めるとシークバーが出る：vrseek.js）
 function makePalmButton(cv){
   const mat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthTest: false });
   mat.map.colorSpace = THREE.SRGBColorSpace;
@@ -774,7 +800,8 @@ const pauseCv = document.createElement('canvas'); pauseCv.width = pauseCv.height
 const pauseBtn = makePalmButton(pauseCv);
 let pauseDrawn = null;
 function drawPauseBtn(){
-  const paused = settings.paradePause === 'on';
+  const vr180 = !!(A.vr180Shown && A.vr180Shown());
+  const paused = vr180 ? !!(A.vr180Paused && A.vr180Paused()) : settings.paradePause === 'on';
   if (pauseDrawn === paused) return;
   pauseDrawn = paused;
   const g = pauseCv.getContext('2d');
@@ -866,8 +893,10 @@ function updateHandMenu(){
     laserBtn.position.copy(gearBtn.position).addScaledVector(hv.s, 0.055);
     laserBtn.lookAt(tmpP);
     laserBtn.visible = true;
-    // 一時停止ボタンは、歯車の指先側（中指の付け根の方）に並べる。「写真が歩いてくる」が ON のときだけ
-    const walking = settings.parade === 'on';
+    // 一時停止ボタンは、歯車の指先側（中指の付け根の方）に並べる。
+    //   VR180が出ているときは VR180 の一時停止（止めるとシークバーが出る）。それ以外は「写真が歩いてくる」が ON のときだけ
+    const vr180 = !!(A.vr180Shown && A.vr180Shown());
+    const walking = vr180 || settings.parade === 'on';
     if (walking){
       hv.f.subVectors(mid, w);
       hv.f.addScaledVector(hv.n, -hv.f.dot(hv.n));
@@ -894,6 +923,7 @@ function updateHandMenu(){
       gearState.holdStart = 0;
       if (which === 'g'){ gearState.holdStart = performance.now(); toggleMenus(); }
       else if (which === 'l') A.setLaser(!A.laserOn);
+      else if (vr180 && A.vr180Toggle) A.vr180Toggle();
       else {
         A.setParam('paradePause', settings.paradePause === 'on' ? 'off' : 'on');
         A.note(settings.paradePause === 'on' ? '歩くのを一時停止しました' : '歩くのを再開しました');
