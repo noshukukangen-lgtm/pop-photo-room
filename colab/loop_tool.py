@@ -14,6 +14,8 @@
 # ・長いまま：選んだ時間の前後1分ずつ（切り出しツールで作ったクリップなら全部）を、音声つきでそのまま切り抜く
 # ・VR180（左に左目・右に右目が並んだ動画）は、左右それぞれ人物を切り抜いて名前に「_vr180」を付ける
 #   VR180を長いままにすると、元の画質のまま「型紙つきの普通の動画（〜_vr180_packed.mp4）」にする
+#   VR180を長いままにするときは10秒ごとに区切って保存するので、途中で落ちても、同じ動画でもう一度実行すれば続きから作れる
+#   （Colabでは「マイドライブ/飛び出す写真ルーム_作業用」に保存。そのフォルダにしか書かない）
 import os, re, json, subprocess, shutil, tempfile, base64, io, unicodedata
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
@@ -428,7 +430,55 @@ def _video_encoder(light, log):
             '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1']
 
 
+# ---------- 途中から再開できるようにする（10秒ごとに区切って保存） ----------
+#   Colab ：Googleドライブの「マイドライブ/飛び出す写真ルーム_作業用」に区切りを置く（ランタイムが落ちても残る）
+#   RunPod：Podのディスク（/content/work）に置く（カーネルが落ちても残る。家族の動画は Global volume には置かない）
+#   同じ動画（名前と大きさが同じ）・同じ場面・同じ画質でもう一度実行すると、済んだ区切りを飛ばして続きから作る
+#   全部できたら1本につないで、区切りは消す
+CHUNK_SEC = 10          # 何秒ごとに区切って保存するか
+WARM_SEC = 1.0          # 区切りの始めで切り抜きがちらつかないよう、少し前から切り抜きAIを流しておく秒数
+WORK_DRIVE = '/content/drive/MyDrive/飛び出す写真ルーム_作業用'
+WORK_LOCAL = '/content/work'
+WORK_KEEP_DAYS = 14     # これより古い途中のもの（再開しなかったもの）は消す
+WORK_DIR = None
+
+
+def _on_runpod():
+    return bool(os.environ.get('RUNPOD_POD_ID'))
+
+
+def _work_setup(log=print):
+    """途中の区切りを置く場所を決める。Colabではドライブにつなぐ（作業用フォルダにしか書かない）"""
+    global WORK_DIR
+    if WORK_DIR:
+        return WORK_DIR
+    if not _on_runpod():
+        try:
+            if not os.path.isdir('/content/drive/MyDrive'):
+                log('途中から再開できるように、Googleドライブにつなぎます（「マイドライブ/飛び出す写真ルーム_作業用」にしか書きません）')
+                from google.colab import drive
+                drive.mount('/content/drive')
+            os.makedirs(WORK_DRIVE, exist_ok=True)
+            WORK_DIR = WORK_DRIVE
+        except Exception as e:
+            log(f'ドライブにつながらなかったので、途中の保存はColabの中にします（ランタイムが落ちると最初からになります：{e}）')
+    if not WORK_DIR:
+        os.makedirs(WORK_LOCAL, exist_ok=True)
+        WORK_DIR = WORK_LOCAL
+    # 古い途中のもの（再開しなかったもの）を片づける。作業用フォルダの中だけ
+    import time
+    for d in os.listdir(WORK_DIR):
+        p = os.path.join(WORK_DIR, d)
+        try:
+            if os.path.isdir(p) and time.time() - os.path.getmtime(p) > WORK_KEEP_DAYS * 86400:
+                shutil.rmtree(p, ignore_errors=True)
+        except Exception:
+            pass
+    return WORK_DIR
+
+
 def make_vr_packed(path, t, log, box, light=False, matte_fn=None):
+    import hashlib, time
     dur = duration(path)
     s = max(0.0, t - FULL_HALF)
     L = min(dur, t + FULL_HALF) - s
@@ -441,20 +491,30 @@ def make_vr_packed(path, t, log, box, light=False, matte_fn=None):
     stem = os.path.splitext(os.path.basename(path))[0].split('@')[0]
     out = os.path.join(OUT_DIR, f'{stem}_{fmt(s).replace(":", "-")}_vr180_packed.mp4')
     total = int(L * fps)
-    if matte_fn is None:
-        log('切り抜きAIを準備しています…')
-        _model()
-    log(f'{fmt(s)} から {L:.0f} 秒を、{w}×{h}・{fps:.0f}コマで切り抜きます（{total} コマ × 左右2。20分以上かかることがあります）')
+    per = max(1, int(round(CHUNK_SEC * fps)))          # 1区切りのコマ数
+    nchunk = (total + per - 1) // per
+    warm = int(round(WARM_SEC * fps))
 
-    dec = subprocess.Popen(['ffmpeg', '-v', 'error', '-ss', f'{s:.3f}', '-t', f'{L:.3f}', '-i', path,
-                            '-vf', f'scale={w}:{h}:flags=lanczos,fps={fps}', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
-                           stdout=subprocess.PIPE)
-    enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-y',
-                            '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{w}x{h + hm}', '-framerate', f'{fps}', '-i', 'pipe:0',
-                            '-ss', f'{s:.3f}', '-t', f'{L:.3f}', '-i', path,
-                            '-map', '0:v', '-map', '1:a?'] + _video_encoder(light, log) +
-                           ['-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-shortest', out],
-                           stdin=subprocess.PIPE)
+    # 途中の置き場：動画の名前・大きさ・場面・画質が同じなら、同じ場所（続きから作れる）
+    key = json.dumps([os.path.basename(path), os.path.getsize(path), round(s, 2), round(L, 2), w, h, round(fps, 3),
+                      bool(light), 'rvm' if matte_fn is None else 'custom', CHUNK_SEC])
+    wd = os.path.join(_work_setup(log), f'{stem[:40]}_{hashlib.md5(key.encode()).hexdigest()[:10]}')
+    os.makedirs(wd, exist_ok=True)
+    os.utime(wd)
+    done = [os.path.exists(f'{wd}/part_{i:04d}.mp4') for i in range(nchunk)]
+    if all(done):
+        log('前回、切り抜きは全部できていました。1本につなぎます')
+    elif any(done):
+        log(f'前回の続きから作ります（{sum(done)} / {nchunk} 区切り＝約{sum(done) * CHUNK_SEC} 秒ぶん できています）')
+
+    enc_args = _video_encoder(light, log)
+    if not all(done):
+        if matte_fn is None:
+            log('切り抜きAIを準備しています…')
+            _model()
+        log(f'{fmt(s)} から {L:.0f} 秒を、{w}×{h}・{fps:.0f}コマで切り抜きます'
+            f'（{total} コマ × 左右2。{CHUNK_SEC}秒ごとに保存するので、途中で止まっても続きから作れます）')
+
     if matte_fn is None:
         import torch
         m = _model()
@@ -468,31 +528,95 @@ def make_vr_packed(path, t, log, box, light=False, matte_fn=None):
             recs[k] = list(res[2:])
             return (res[1][0, 0].clamp(0, 1) * 255).byte().cpu().numpy()
 
+        def reset():
+            recs[0], recs[1] = [None] * 4, [None] * 4
+    else:
+        def reset():
+            pass
+
     fb = w * h * 3
-    n = 0
+    tmp = tempfile.mkdtemp()
+    t_start, n_new = time.time(), 0
+    prev = None                     # 直前に作った区切りの番号（続けて作るときは、切り抜きAIの記憶をそのまま使う）
     try:
-        while True:
-            buf = dec.stdout.read(fb)
-            if len(buf) < fb:
-                break
-            fr = np.frombuffer(buf, np.uint8).reshape(h, w, 3)
-            a = np.concatenate([matte_fn(0, fr[:, :half]), matte_fn(1, fr[:, half:])], axis=1)
-            am = ((a[0::2].astype(np.uint16) + a[1::2]) // 2).astype(np.uint8)       # 縦だけ半分に
-            packed = np.concatenate([fr, np.repeat(am[:, :, None], 3, axis=2)], axis=0)
-            if n == 0:
-                p = Image.fromarray(np.dstack([fr, a]), 'RGBA')
-                p.thumbnail((1440, 1440))
-                p.save(out.replace('_packed.mp4', '_packed_first.png'))
-            enc.stdin.write(packed.tobytes())
-            n += 1
-            if n % int(fps * 10) == 0:
-                log(f'  {n / fps:.0f} / {L:.0f} 秒 まで切り抜きました')
+        for i in range(nchunk):
+            part = f'{wd}/part_{i:04d}.mp4'
+            if done[i]:
+                continue
+            a0 = i * per
+            cnt = min(per, total - a0)
+            # 前の区切りから続けて作るときは、AIの記憶がつながっているので助走はいらない
+            pre = 0 if (prev == i - 1 or i == 0) else min(warm, a0)
+            if pre or prev != i - 1:
+                reset()
+            f0 = a0 - pre
+            dec = subprocess.Popen(['ffmpeg', '-v', 'error', '-ss', f'{s + f0 / fps:.4f}', '-t', f'{(pre + cnt + 2) / fps:.4f}', '-i', path,
+                                    '-vf', f'scale={w}:{h}:flags=lanczos,fps={fps}', '-frames:v', str(pre + cnt),
+                                    '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
+                                   stdout=subprocess.PIPE)
+            loc = f'{tmp}/part.mp4'
+            enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-y',
+                                    '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{w}x{h + hm}', '-framerate', f'{fps}', '-i', 'pipe:0',
+                                    '-an'] + enc_args + [loc], stdin=subprocess.PIPE)
+            k = 0
+            fr = None
+            try:
+                while k < pre + cnt:
+                    buf = dec.stdout.read(fb)
+                    if len(buf) < fb:
+                        break
+                    fr = np.frombuffer(buf, np.uint8).reshape(h, w, 3)
+                    a = np.concatenate([matte_fn(0, fr[:, :half]), matte_fn(1, fr[:, half:])], axis=1)
+                    k += 1
+                    am = ((a[0::2].astype(np.uint16) + a[1::2]) // 2).astype(np.uint8)       # 縦だけ半分に
+                    if k <= pre:
+                        continue        # 助走：切り抜きAIを慣らすだけで、動画には入れない
+                    enc.stdin.write(np.concatenate([fr, np.repeat(am[:, :, None], 3, axis=2)], axis=0).tobytes())
+                    if a0 + k - pre == 1:
+                        p = Image.fromarray(np.dstack([fr, a]), 'RGBA')
+                        p.thumbnail((1440, 1440))
+                        p.save(out.replace('_packed.mp4', '_packed_first.png'))
+                # 元の動画の終わりで少し足りなかったときは、最後のコマをくり返して長さをそろえる（音とずれないように）
+                if fr is not None:
+                    while k - pre < cnt:
+                        enc.stdin.write(np.concatenate([fr, np.repeat(am[:, :, None], 3, axis=2)], axis=0).tobytes())
+                        k += 1
+            finally:
+                enc.stdin.close()
+                enc.wait()
+                dec.stdout.close()
+                dec.wait()
+            if enc.returncode != 0 or fr is None:
+                raise RuntimeError('動画を書き出せませんでした（上に英語のエラーが出ていたら教えてください）')
+            shutil.copyfile(loc, part + '.tmp')          # 書き終わってから名前を付ける（途中で落ちても壊れた区切りが残らない）
+            os.replace(part + '.tmp', part)
+            done[i] = True
+            prev = i
+            n_new += 1
+            left = nchunk - sum(done)
+            el = time.time() - t_start
+            msg = f'  {min(L, (i + 1) * CHUNK_SEC):.0f} / {L:.0f} 秒 まで切り抜いて保存しました'
+            if left:
+                msg += f'（残り 約{el / n_new * left / 60:.0f} 分）'
+            log(msg)
+
+        # 1本につなぐ（つなぐだけなので画質は落ちない）。音は元の動画から付ける
+        log('区切りを1本につないでいます…')
+        lst = f'{tmp}/list.txt'
+        with open(lst, 'w') as f:
+            for i in range(nchunk):
+                f.write("file '" + f'{wd}/part_{i:04d}.mp4'.replace("'", "'\\''") + "'\n")
+        r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', lst,
+                            '-ss', f'{s:.3f}', '-t', f'{L:.3f}', '-i', path,
+                            '-map', '0:v', '-map', '1:a?', '-c:v', 'copy'] +
+                           (['-tag:v', 'hvc1'] if 'hvc1' in enc_args else []) +
+                           ['-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-shortest', out],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f'1本につなげませんでした（区切りは残っているので、もう一度実行すると続きから試せます）：{r.stderr[-400:]}')
     finally:
-        enc.stdin.close()
-        enc.wait()
-        dec.wait()
-    if enc.returncode != 0:
-        raise RuntimeError('動画を書き出せませんでした（上に英語のエラーが出ていたら教えてください）')
+        shutil.rmtree(tmp, ignore_errors=True)
+    shutil.rmtree(wd, ignore_errors=True)             # できたので、途中の区切りは消す
     log(f'完了しました：{out}（{os.path.getsize(out) / 1048576:.0f} MB）')
     _download(out, log, box)
 
