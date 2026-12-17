@@ -16,6 +16,7 @@
 #   VR180を長いままにすると、元の画質のまま「型紙つきの普通の動画（〜_vr180_packed.mp4）」にする
 #   VR180を長いままにするときは10秒ごとに区切って保存するので、途中で落ちても、同じ動画でもう一度実行すれば続きから作れる
 #   （Colabでは「マイドライブ/飛び出す写真ルーム_作業用」に保存。そのフォルダにしか書かない）
+#   VR180の切り抜きAIは MatAnyone-E（新しい・おすすめ）と Robust Video Matting（これまで）から選べる
 import os, re, json, subprocess, shutil, tempfile, base64, io, unicodedata
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
@@ -402,6 +403,8 @@ def make_full(path, t, log, box, vr=False):
 # =====================================================================
 VR_MAX = 5760           # 元の画質のときの横幅の上限（左右合わせて。片目2880）
 VR_LIGHT = 2880         # 軽めのときの横幅
+VR_XL = 6720            # 最大（実験）の横幅。8K（8192）のままだと、下の型紙を足した動画が HEVC の決まりで再生できる大きさ
+                        # （約3560万画素）を超えるので、収まるいちばん大きい幅にする（6720×5040＝約3390万画素）。Questで再生できるかは要確認
 VR_FPS_MAX = 30         # コマ数の上限（60コマの動画は30コマにする）
 
 
@@ -477,15 +480,120 @@ def _work_setup(log=print):
     return WORK_DIR
 
 
-def make_vr_packed(path, t, log, box, light=False, matte_fn=None):
+# ---------- VR180の切り抜きAI ----------
+#   'mae'：MatAnyone-E（2026年12月公開）。MatAnyone 2 の軽い版で、片目2880×2880の元の細かさのまま切り抜ける。
+#          最初のコマで人を見つけて（Mask R-CNN）、その人を最後まで追いかけるので、体が欠けにくく、髪の毛の境目が細かい
+#   'rvm'：Robust Video Matting（これまで）。軽くて速い。MatAnyone-E が動かないときも自動でこちらにする
+VR_MATTE = 'mae'
+MAE_SRC = '/content/MatAnyone-E'
+MAE_URL = 'https://github.com/Shuyun-Wang/MatAnyone-E/releases/download/v1.0.0/matanyone_e.pth'
+_mae = None
+_seg = None
+
+
+def _mae_model(log=print):
+    """MatAnyone-E を準備する（プログラムを取ってきてそのまま読み込む。部品の版を勝手に変えないよう pip install -e はしない）"""
+    global _mae
+    if _mae is not None:
+        return _mae
+    import sys, torch, urllib.request
+    if not os.path.isdir(os.path.join(MAE_SRC, 'matanyone_e')):
+        log('MatAnyone-E を取ってきています…（初回だけ）')
+        subprocess.run(['git', 'clone', '-q', '--depth', '1', 'https://github.com/Shuyun-Wang/MatAnyone-E.git', MAE_SRC], check=True)
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'hydra-core>=1.3.2', 'omegaconf', 'einops'], check=True)
+    if MAE_SRC not in sys.path:
+        sys.path.insert(0, MAE_SRC)
+    # 学習済みデータ（約120MB）。RunPodでは Global volume の AI置き場に置くので、2回目からはダウンロードしない
+    wdir = os.path.join(os.environ.get('TORCH_HOME', '/content'), 'matanyone_e')
+    os.makedirs(wdir, exist_ok=True)
+    ckpt = os.path.join(wdir, 'matanyone_e.pth')
+    if not os.path.exists(ckpt):
+        log('MatAnyone-E の学習済みデータをダウンロードしています…')
+        urllib.request.urlretrieve(MAE_URL, ckpt + '.tmp')
+        os.replace(ckpt + '.tmp', ckpt)
+    import importlib
+    importlib.invalidate_caches()
+    from hydra.core.global_hydra import GlobalHydra
+    GlobalHydra.instance().clear()           # ほかのAI（MatAnyone 2 など）が先に設定を読んでいても止まらないように
+    from matanyone_e.utils.get_default_model import get_matanyone_e_model
+    _mae = get_matanyone_e_model(ckpt, torch.device('cuda'))
+    return _mae
+
+
+def _person_mask(frame):
+    """人がいるところ（白＝人）。人が写っていなければ None"""
+    import torch
+    global _seg
+    if _seg is None:
+        from torchvision.models.detection import maskrcnn_resnet50_fpn_v2, MaskRCNN_ResNet50_FPN_V2_Weights
+        _seg = maskrcnn_resnet50_fpn_v2(weights=MaskRCNN_ResNet50_FPN_V2_Weights.DEFAULT).to('cuda').eval()
+    with torch.inference_mode():
+        x = torch.from_numpy(np.ascontiguousarray(frame)).to('cuda').permute(2, 0, 1).float() / 255
+        out = _seg([x])[0]
+    keep = (out['labels'] == 1) & (out['scores'] > 0.6)          # 1＝人
+    if not bool(keep.any()):
+        return None
+    return ((out['masks'][keep, 0] > 0.5).any(0).cpu().numpy() * 255).astype(np.uint8)
+
+
+class _MaeEye:
+    """片目ぶんを、1コマずつ MatAnyone-E で切り抜く。最初のコマで人を見つけて、あとは追いかける"""
+    def __init__(self):
+        self.core = None
+
+    def reset(self):
+        self.core = None
+
+    def _start(self, f, img):
+        import torch, cv2
+        from matanyone_e import InferenceCore
+        net = _mae_model()
+        self.core = InferenceCore(net, cfg=net.cfg)
+        mask = _person_mask(f)
+        if mask is None:                    # 人が見つからないときは、これまでの切り抜きAIで最初のコマの人の範囲を作る
+            m = _model()
+            with torch.no_grad():
+                x = img[None].float()
+                ds = min(1.0, 512 / max(f.shape[:2]))
+                mask = ((m(x, None, None, None, None, ds)[1][0, 0] > 0.5).byte() * 255).cpu().numpy()
+        # 小さな穴や欠けを埋める（MatAnyone-E の使い方に合わせる：広げてから縮める）
+        ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
+        mask = cv2.erode(cv2.dilate((mask > 0).astype(np.uint8) * 255, ker), ker)
+        mt = torch.from_numpy(mask).float().to('cuda')
+        self.core.step(img, mt, objects=[1])
+        for _ in range(10):                 # 最初のコマを何度か見せて、切り抜きを落ち着かせる（公式と同じ）
+            self.core.step(img, first_frame_pred=True)
+
+    def __call__(self, f):
+        import torch
+        with torch.inference_mode(), torch.amp.autocast(device_type='cuda'):
+            img = torch.from_numpy(np.ascontiguousarray(f)).to('cuda').permute(2, 0, 1).float() / 255
+            if self.core is None:
+                self._start(f, img)
+            prob = self.core.step(img)
+            a = self.core.output_prob_to_mask(prob).float()
+            return (a.clamp(0, 1) * 255).byte().cpu().numpy()
+
+
+def make_vr_packed(path, t, log, box, light=False, matte_fn=None, quality=None, ai=None):
     import hashlib, time
     dur = duration(path)
     s = max(0.0, t - FULL_HALF)
     L = min(dur, t + FULL_HALF) - s
     W0, H0, fps0 = _probe(path)
     fps = min(float(VR_FPS_MAX), fps0) if fps0 > 0 else 30.0
-    w = min(W0, VR_LIGHT if light else VR_MAX)
+    quality = quality or ('light' if light else 'orig')
+    light = quality == 'light'
+    w = min(W0, {'light': VR_LIGHT, 'max': VR_XL}.get(quality, VR_MAX))
     w = (w // 4) * 4
+    ai = ai or VR_MATTE
+    if matte_fn is None and ai == 'mae':
+        try:
+            log('切り抜きAI：MatAnyone-E を準備しています…（初回は数分）')
+            _mae_model(log)
+        except Exception as e:
+            log(f'MatAnyone-E を準備できなかったので、これまでの切り抜きAI（Robust Video Matting）で作ります（{e}）')
+            ai = 'rvm'
     h = int(round(w * H0 / W0 / 4)) * 4
     half, hm = w // 2, h // 2
     stem = os.path.splitext(os.path.basename(path))[0].split('@')[0]
@@ -497,7 +605,7 @@ def make_vr_packed(path, t, log, box, light=False, matte_fn=None):
 
     # 途中の置き場：動画の名前・大きさ・場面・画質が同じなら、同じ場所（続きから作れる）
     key = json.dumps([os.path.basename(path), os.path.getsize(path), round(s, 2), round(L, 2), w, h, round(fps, 3),
-                      bool(light), 'rvm' if matte_fn is None else 'custom', CHUNK_SEC])
+                      quality, ai if matte_fn is None else 'custom', CHUNK_SEC])
     wd = os.path.join(_work_setup(log), f'{stem[:40]}_{hashlib.md5(key.encode()).hexdigest()[:10]}')
     os.makedirs(wd, exist_ok=True)
     os.utime(wd)
@@ -509,13 +617,22 @@ def make_vr_packed(path, t, log, box, light=False, matte_fn=None):
 
     enc_args = _video_encoder(light, log)
     if not all(done):
-        if matte_fn is None:
-            log('切り抜きAIを準備しています…')
+        if matte_fn is None and ai == 'rvm':
+            log('切り抜きAI：Robust Video Matting を準備しています…')
             _model()
         log(f'{fmt(s)} から {L:.0f} 秒を、{w}×{h}・{fps:.0f}コマで切り抜きます'
             f'（{total} コマ × 左右2。{CHUNK_SEC}秒ごとに保存するので、途中で止まっても続きから作れます）')
 
-    if matte_fn is None:
+    if matte_fn is None and ai == 'mae':
+        eyes = [_MaeEye(), _MaeEye()]
+
+        def matte_fn(k, p):
+            return eyes[k](p)
+
+        def reset():
+            eyes[0].reset()
+            eyes[1].reset()
+    elif matte_fn is None:
         import torch
         m = _model()
         ds = min(1.0, 512 / max(h, half))
@@ -642,8 +759,12 @@ def start(upload=False):
     name_btn = W.Button(button_style='success', layout=W.Layout(width='300px'))
     vrc = W.Checkbox(description='VR180（左に左目・右に右目が並んだ動画）', indent=False)
     full = W.Checkbox(description='長いまま（ループにしない。選んだ時間の前後1分ずつ・音声つき）', indent=False)
-    qual = W.Dropdown(options=[('元の画質（HEVC・横最大5760）', 'orig'), ('軽め（H.264・横2880。元の画質がカクつくとき）', 'light')],
+    qual = W.Dropdown(options=[('元の画質（HEVC・横最大5760）', 'orig'), ('最大（HEVC・横6720。8Kの動画用の実験）', 'max'),
+                               ('軽め（H.264・横2880。元の画質がカクつくとき）', 'light')],
                       description='VR180の画質', style={'description_width': 'initial'}, layout=W.Layout(width='560px'))
+    mai = W.Dropdown(options=[('MatAnyone-E（新しい・おすすめ。髪の毛の境目が細かい）', 'mae'),
+                              ('Robust Video Matting（これまで・軽い）', 'rvm')], value=VR_MATTE,
+                     description='VR180の切り抜きAI', style={'description_width': 'initial'}, layout=W.Layout(width='560px'))
     area = W.VBox()
     box = W.Output()
 
@@ -655,7 +776,7 @@ def start(upload=False):
         return os.path.join(IN_DIR, dd.value)
 
     def on_opts(_=None):
-        qual.layout.display = '' if (vrc.value and full.value) else 'none'
+        qual.layout.display = mai.layout.display = '' if (vrc.value and full.value) else 'none'
     vrc.observe(on_opts, 'value')
     full.observe(on_opts, 'value')
 
@@ -716,7 +837,7 @@ def start(upload=False):
     def run(t):
         try:
             if full.value and vrc.value:
-                make_vr_packed(path(), t, log, box, qual.value == 'light')
+                make_vr_packed(path(), t, log, box, quality=qual.value, ai=mai.value)
             elif full.value:
                 make_full(path(), t, log, box, vrc.value)
             else:
@@ -726,4 +847,4 @@ def start(upload=False):
 
     go.on_click(level1)
     name_btn.on_click(lambda _: run(time_from_name(dd.value)))
-    display(W.VBox([W.HBox([dd, go, name_btn]), vrc, full, qual, area, box]))
+    display(W.VBox([W.HBox([dd, go, name_btn]), vrc, full, qual, mai, area, box]))
