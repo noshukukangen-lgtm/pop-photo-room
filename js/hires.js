@@ -111,6 +111,7 @@ function shapeHi(m, rec, prep){
                depth: A.settings.depth, relief: A.settings.relief, inflate: A.settings.inflate, faceFit: A.settings.faceFit };
   Object.assign(u, { G: rec.Ghi, M: rec.Mhi, gw: rec.gwHi, gh: rec.ghHi,
                      B: prep.B, P: prep.P, smoothR: prep.smoothR, headMapsFor: null });
+  u.hiShape = true;                // lod.js はこの間この写真に触らない
   m.geometry = geo;                // 後ろの影（back）は元の形のまま（見えにくいので、細かくしても重くなるだけ）
   A.applyGeometry(m);
   return { lo, geo };
@@ -119,6 +120,7 @@ function shapeLo(m, sh){
   const u = m.userData, lo = sh.lo, s = A.settings;
   Object.assign(u, { G: lo.G, M: lo.M, B: lo.B, gw: lo.gw, gh: lo.gh, P: lo.P, smoothR: lo.smoothR, headMapsFor: null });
   m.geometry = lo.geo;
+  u.hiShape = false;
   // 細かくしていた間に調整（飛び出し量など）を変えたときだけ、元の形を作り直す（変えていなければそのまま使えるので軽い）
   if (lo.depth !== s.depth || lo.relief !== s.relief || lo.inflate !== s.inflate || lo.faceFit !== s.faceFit || lo.smoothR !== s.smooth)
     A.applyGeometry(m);

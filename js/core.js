@@ -109,6 +109,8 @@ const PARAMS = A.PARAMS = [
     names:{ on:'ON', off:'OFF' } },
   { key:'hires',    label:'近づいたら高画質',  options:['on','color','off'], def:'on',
     names:{ on:'色と形', color:'色だけ', off:'OFF' } },
+  { key:'lod',      label:'遠くの写真の形を軽く', options:['on','off'], def:'on',
+    names:{ on:'ON', off:'OFF' } },
 ];
 const STORE_KEY = 'popPhotoSettings.v3';
 A.RUN_KEY = 'popPhotoRunning';   // 切り抜き中に落ちたかどうかの目印
