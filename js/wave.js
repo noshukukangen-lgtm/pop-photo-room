@@ -109,8 +109,9 @@ function launch(T){
   const m = pool[Math.floor(Math.random() * pool.length)];
   items.get(m).cycle = clock;
   lastPick = m;
-  // 次が来るまでの間もランダムに（平均すると、上限の枚数がちょうど入れ替わりで寄ってくる間隔）
-  nextLaunch = clock + T / max * (0.4 + Math.random() * 1.2);
+  // 次が来るまでの間：必ず時間差をつける（1往復の時間 ÷ 枚数 の 0.75〜1.25倍。8秒・3枚なら約2〜3.3秒ごと）
+  //   これで3枚が一度に来ず、少しずつずれて順番に寄ってくる。間隔のゆらぎでランダムな感じは残す
+  nextLaunch = clock + T / max * (0.75 + Math.random() * 0.5);
 }
 
 // ===== 写真の下の小さなボタン（つまんで離したときに出る） =====
