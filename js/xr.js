@@ -721,6 +721,7 @@ function joint(h, name){
   return j && j.visible ? j.position : null;
 }
 A.handJoint = (i, name) => joint(hands[i], name);   // ほかの部品（vrseek.js）から指先の位置を見るため
+A.heldBy = i => controllers[i].userData.held || null;   // その手でつまんでいる写真（wave.js の指の選択肢で使う）
 const handQ = new THREE.Quaternion();
 const hv = { a: new THREE.Vector3(), b: new THREE.Vector3(), n: new THREE.Vector3(), s: new THREE.Vector3(), f: new THREE.Vector3() };
 const bodyCam = new THREE.Vector3(), bodyDir = new THREE.Vector3();

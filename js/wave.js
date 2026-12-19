@@ -7,8 +7,9 @@
 //       次にどの写真が来るか・いつ来るかは毎回ランダム（同じ写真が続けて来にくいようにしてある）
 //     ・上下だけ：今の場所のまま、上下にふわふわ揺れるだけ
 //   選び方：
-//     ・写真ごと：写真をつまんで離すと、写真の下に「動き：○○」の小さなボタンが5秒出る。指で触る（または光線で押す）たびに
-//       止まる → 近づく・遠ざかる → 上下だけ → 止まる … と切り替わる
+//     ・写真ごと：写真を片手でつまんでいる間、もう片方の手の指先に選択肢が出る。その指を親指とくっつけると決まる
+//         中指＝近づく・遠ざかる　薬指＝上下だけ　小指＝止まる（今の動きは青く光る）
+//       （人差し指は「両手で大きさを変える」に使うので選択肢にしない）。離すと、選んだ動きで動き出す
 //     ・全部まとめて：調整パネル「再生」のページの「全部 近づく」「全部 上下」「全部 止める」
 //   ・写真ごとにタイミングを少しずつずらして、みんな一緒には動かない
 //   ・上下の揺れは「揺れの速さ」「揺れの高さ」を使う（「写真が歩いてくる」と同じ設定）
@@ -23,7 +24,6 @@ const { photos, scene, camera, renderer, settings } = A;
 
 const RAMP = 1.2;                // 動き出すまでの時間（秒）
 const BACK = 0.8;                // 止めたとき、元の場所へ戻るまでの時間（秒）
-const CHIP_SEC = 5;              // 写真の下のボタンが出ている時間（秒）
 
 let clock = 0, count = 0, nextLaunch = 0, lastPick = null;
 const items = new Map();         // 写真 → { mode, home: {p, q, pinned}, cam, dir, bobPhase, t0, from, cycle }
@@ -45,11 +45,20 @@ function eligible(m){
 function setMode(m, mode){
   const cur = items.get(m);
   if (cur && cur.mode === mode) return;
+  const held = photos.includes(m) && m.parent !== scene;   // つまんでいる最中
   if (mode === 'off'){
     if (!cur) return;
     items.delete(m);
+    if (held){ delete m.userData.waveHome; return; }       // つまんでいる最中に止めたら、離した場所にそのまま置く
     returning.set(m, { it: cur, from: m.position.clone(), fromQ: m.quaternion.clone(), t: 0 });
     return;
+  }
+  if (held){
+    if (cur){ cur.mode = mode; cur.held = true; return; }
+    const u = m.userData;
+    items.set(m, { mode, home: { p: new THREE.Vector3(), q: new THREE.Quaternion(), pinned: false }, cam: new THREE.Vector3(),
+                   dir: new THREE.Vector3(0, 0, -1), bobPhase: (count++) * 1.7, t0: clock, from: new THREE.Vector3(), cycle: null, held: true });
+    return;                                                  // 離したとき（rehome）に、離した場所を元の場所にして動き出す
   }
   if (!eligible(m)) return;
   const u = m.userData;
@@ -128,83 +137,71 @@ function launch(T){
   nextLaunch = clock + T / max * (0.75 + Math.random() * 0.5);
 }
 
-// ===== 写真の下の小さなボタン（つまんで離したときに出る） =====
-const CW = 512, CH = 112, W = 0.2, H = W * CH / CW;
-const cv = document.createElement('canvas'); cv.width = CW; cv.height = CH;
-const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
-const chip = new THREE.Mesh(new THREE.PlaneGeometry(W, H),
-  new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false }));
-chip.renderOrder = 999;
-chip.visible = false;
-scene.add(chip);
-let chipFor = null, chipUntil = 0, chipArmed = true, chipHot = false;
-function drawChip(){
-  const g = cv.getContext('2d');
-  g.clearRect(0, 0, CW, CH);
-  g.fillStyle = chipHot ? 'rgba(61,139,255,0.95)' : 'rgba(30,40,58,0.9)';
-  g.beginPath(); g.roundRect(4, 4, CW - 8, CH - 8, 48); g.fill();
+// ===== 指の選択肢（片手で写真をつまんでいる間、もう片方の手の指先に出る） =====
+const FINGERS = [
+  { f: 'middle', mode: 'move', text: '近づく・遠ざかる' },
+  { f: 'ring',   mode: 'bob',  text: '上下だけ' },
+  { f: 'pinky',  mode: 'off',  text: '止まる' },
+];
+const LW = 320, LH = 84, LWm = 0.075, LHm = LWm * LH / LW;
+const labels = FINGERS.map(x => {
+  const cv = document.createElement('canvas'); cv.width = LW; cv.height = LH;
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(LWm, LHm),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false }));
+  mesh.renderOrder = 999; mesh.visible = false; scene.add(mesh);
+  return { ...x, cv, tex, mesh, state: '' };
+});
+function drawLabel(l, cur, touching){
+  const st = (cur ? 'c' : '') + (touching ? 't' : '');
+  if (l.state === st) return;
+  l.state = st;
+  const g = l.cv.getContext('2d');
+  g.clearRect(0, 0, LW, LH);
+  g.fillStyle = touching ? 'rgba(255,211,107,0.95)' : cur ? 'rgba(61,139,255,0.95)' : 'rgba(30,40,58,0.88)';
+  g.beginPath(); g.roundRect(3, 3, LW - 6, LH - 6, 36); g.fill();
   g.strokeStyle = 'rgba(0,0,0,0.6)'; g.lineWidth = 4; g.stroke();
-  g.fillStyle = '#fff'; g.font = 'bold 44px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText(NAMES[chipFor ? modeOf(chipFor) : 'off'], CW / 2, CH / 2 + 2);
-  tex.needsUpdate = true;
+  g.fillStyle = touching ? '#222' : '#fff'; g.font = 'bold 38px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(l.text, LW / 2, LH / 2 + 2);
+  l.tex.needsUpdate = true;
 }
-function cycle(){
-  if (!chipFor) return;
-  const next = MODES[(MODES.indexOf(modeOf(chipFor)) + 1) % MODES.length];
-  setMode(chipFor, next);
-  chipUntil = clock + CHIP_SEC;
-  drawChip();
-}
-function showChip(m){
-  chipFor = m; chipUntil = clock + CHIP_SEC; chip.visible = true; chipHot = false;
-  drawChip();
-}
-// 光線（コントローラー・つまむ）でも押せるようにする
-const chipPanel = {
-  mesh: chip, small: true,
-  click: () => cycle(),
-  hover: () => { if (!chipHot){ chipHot = true; drawChip(); } chipUntil = Math.max(chipUntil, clock + 1.5); return 'chip'; },
-  draw: drawChip,
-  close: () => { chip.visible = false; chipFor = null; },
-};
-if (A.uiPanels) A.uiPanels.push(chipPanel);
-
-const cp = new THREE.Vector3(), cam = new THREE.Vector3(), lp = new THREE.Vector3();
-function placeChip(){
-  const m = chipFor, g = m.geometry.parameters, L = m.userData.layout;
-  const bottom = Math.max(-g.height / 2, L && L.bottom !== undefined ? L.bottom : -g.height / 2);
-  // いま動いている場所の下（動いていなければ置いた場所の下）
-  cp.set(L && L.cx ? L.cx : 0, bottom, 0);
-  m.localToWorld(cp);
-  cp.y -= 0.05;
-  camera.getWorldPosition(cam);
-  chip.position.copy(cp);
-  chip.lookAt(cam);
-}
-function touchChip(){
-  if (!A.handJoint) return;
-  let near_ = 9;
+const armed = [true, true];
+const eyeP = new THREE.Vector3(), tdir = new THREE.Vector3();
+function hideLabels(){ for (const l of labels) l.mesh.visible = false; }
+function fingerMenu(){
+  if (!A.heldBy || !A.handJoint){ hideLabels(); return; }
+  // 片方の手でつまんでいて、もう片方の手が素手のとき
+  let held = null, free = -1;
   for (let i = 0; i < 2; i++){
-    const tip = A.handJoint(i, 'index-finger-tip');
-    if (!tip) continue;
-    chip.worldToLocal(lp.copy(tip));
-    if (Math.abs(lp.x) < W / 2 + 0.01 && Math.abs(lp.y) < H / 2 + 0.01) near_ = Math.min(near_, Math.abs(lp.z));
+    const m = A.heldBy(i);
+    if (m && photos.includes(m) && !m.userData.splat && !A.heldBy(1 - i)){ held = m; free = 1 - i; }
   }
-  const hot = near_ < 0.05;
-  if (hot !== chipHot){ chipHot = hot; drawChip(); }
-  if (chipArmed && near_ < 0.015){ chipArmed = false; cycle(); }
-  else if (!chipArmed && near_ > 0.04) chipArmed = true;
-}
-
-// つまんで離した写真を見つける（前のフレームではつままれていて、今は部屋に戻った写真）
-const heldBefore = new Set();
-function watchRelease(){
-  for (const m of photos){
-    const held = m.parent !== scene && !m.userData.splat;
-    if (held) heldBefore.add(m);
-    else if (heldBefore.has(m)){ heldBefore.delete(m); if (eligible(m)) showChip(m); }
+  const thumb = free >= 0 ? A.handJoint(free, 'thumb-tip') : null;
+  if (!held || !thumb){ hideLabels(); return; }
+  camera.getWorldPosition(eyeP);
+  const cur = modeOf(held);
+  const idx = A.handJoint(free, 'index-finger-tip');
+  let pick = null;
+  for (const l of labels){
+    const tip = A.handJoint(free, l.f + '-finger-tip'), dip = A.handJoint(free, l.f + '-finger-phalanx-distal');
+    if (!tip){ l.mesh.visible = false; continue; }
+    // ラベルは指先の少し先（指の向きに 3cm）に、こっちを向けて出す
+    tdir.copy(tip).sub(dip || tip);
+    if (tdir.lengthSq() < 1e-8) tdir.set(0, 1, 0); else tdir.normalize();
+    l.mesh.position.copy(tip).addScaledVector(tdir, 0.03);
+    l.mesh.lookAt(eyeP);
+    l.mesh.visible = true;
+    const d = tip.distanceTo(thumb);
+    const touching = d < 0.02 && !(idx && idx.distanceTo(thumb) < 0.02);   // 人差し指と一緒にくっついたら数えない
+    drawLabel(l, l.mode === cur, touching);
+    if (touching) pick = l;
   }
-  for (const m of heldBefore) if (!photos.includes(m)) heldBefore.delete(m);
+  if (pick && armed[free]){ armed[free] = false; setMode(held, pick.mode); for (const l of labels) l.state = ''; }
+  else if (!pick){
+    // 親指がどの指からも 4cm 以上離れたら、次を選べるようにする
+    const far = labels.every(l => { const t = A.handJoint(free, l.f + '-finger-tip'); return !t || t.distanceTo(thumb) > 0.04; });
+    if (far) armed[free] = true;
+  }
 }
 
 const pos = new THREE.Vector3();
@@ -247,20 +244,15 @@ A.frameHooks.push(dt => {
       if (bobSpd > 0) pos.y += bobAmp * Math.sin(2 * Math.PI * bobSpd * t + it.bobPhase);
       m.position.lerpVectors(it.from, pos, ramp);
     }
-    watchRelease();
   }
+  if (renderer.xr.isPresenting) fingerMenu(); else hideLabels();
 
-  // 写真の下のボタン
-  if (chip.visible){
-    if (!chipFor || !photos.includes(chipFor) || chipFor.parent !== scene || clock > chipUntil || !renderer.xr.isPresenting) chipPanel.close();
-    else { placeChip(); touchChip(); }
-  }
 });
 
 // VRを出たら、すぐ元の場所に戻して全部止める
 renderer.xr.addEventListener('sessionend', () => {
   for (const [m, it] of items) if (photos.includes(m)) finish(m, it);
   for (const [m, r] of returning) if (photos.includes(m)) finish(m, r.it);
-  items.clear(); returning.clear(); heldBefore.clear();
-  chipPanel.close();
+  items.clear(); returning.clear();
+  hideLabels();
 });
