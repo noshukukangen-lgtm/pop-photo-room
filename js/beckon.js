@@ -1,7 +1,7 @@
 // beckon.js — 写真を見ながら素手で手招きすると、その写真が目の前 30cm までスーッと寄ってくる
 //   ・手招きの見分け方：手を胸より上・顔より前に上げて、指（人差し指・中指・薬指）を2回曲げ伸ばしする（1.6秒以内）
 //     日本式（手のひらを下にして指をパタパタ）でも、手のひらを上にして指をクイクイでも、どちらでもよい
-//     親指と人差し指でつまんでいるとき（写真をつかむ動き）は手招きにしない
+//     人差し指・中指・薬指の3本とも曲げたときだけ数える（人差し指だけ曲げる「つまむ」動きは手招きにならない）
 //   ・呼ぶ写真：顔を向けている方向にいちばん近い写真（視線から 20° 以内）。すでに 50cm より近い写真は呼ばない
 //   ・寄ってくる場所：目の前。写真のいちばん手前の所が目から 30cm（調整パネルで 15cm〜1m に変えられる）になるように止まる
 //     人物の写真なら、いちばん大きい顔がちょうど目の高さ・正面に来る。写真はこっちを向いてまっすぐ立つ
@@ -14,9 +14,8 @@ const A = window.APP;
 const { photos, scene, camera, renderer } = A;
 
 const gap = () => A.settings.beckonDist || 0.30;   // 目から写真のいちばん手前までの距離（調整パネル「手招きで来る距離」）
-const OPEN = 0.150, CLOSE = 0.120;   // 指先〜手首の平均距離：これより長いと「伸ばした」、短いと「曲げた」
+const OPEN = 40, CLOSE = 65;   // 指の曲がり（度）：これより小さいと「伸ばした」、大きいと「曲げた」
 const WINDOW = 1.6;            // この時間の中で2回曲げたら手招き
-const PINCH = 0.035;           // 親指と人差し指の先がこれより近いと「つまむ」動き
 const ANGLE = 20 * Math.PI / 180;
 
 const on = () => (A.settings.beckon || 'on') === 'on';
@@ -27,15 +26,20 @@ const flights = new Map();     // 写真 → { p0, q0, p1, q1, t, dur }
 
 const eye = new THREE.Vector3(), fwd = new THREE.Vector3(), tmp = new THREE.Vector3(), c = new THREE.Vector3();
 
+// 指の曲がり具合（度）：手の甲の骨の向きと、付け根から指先への向きの角度。人差し指・中指・薬指の平均
+//   伸ばしている：0〜25°くらい、手招きで曲げた：70〜150°くらい。手の大きさに関係なく測れる
+const va = new THREE.Vector3(), vb = new THREE.Vector3();
 function curlOf(i){
-  const w = A.handJoint(i, 'wrist');
-  if (!w) return null;
   let sum = 0, n = 0;
   for (const f of ['index', 'middle', 'ring']){
-    const t = A.handJoint(i, f + '-finger-tip');
-    if (t){ sum += t.distanceTo(w); n++; }
+    const mc = A.handJoint(i, f + '-finger-metacarpal'), pp = A.handJoint(i, f + '-finger-phalanx-proximal'),
+          tip = A.handJoint(i, f + '-finger-tip');
+    if (!mc || !pp || !tip) continue;
+    va.subVectors(pp, mc); vb.subVectors(tip, pp);
+    if (va.lengthSq() < 1e-8 || vb.lengthSq() < 1e-8) continue;
+    sum += va.angleTo(vb) * 180 / Math.PI; n++;
   }
-  return n ? sum / n : null;
+  return n === 3 ? sum / n : null;
 }
 
 function handRaised(i){
@@ -43,12 +47,7 @@ function handRaised(i){
   if (!w) return false;
   camera.getWorldPosition(eye);
   camera.getWorldDirection(fwd);
-  return w.y > eye.y - 0.55 && tmp.copy(w).sub(eye).dot(fwd) > 0.12;
-}
-
-function pinching(i){
-  const a = A.handJoint(i, 'index-finger-tip'), b = A.handJoint(i, 'thumb-tip');
-  return a && b && a.distanceTo(b) < PINCH;
+  return w.y > eye.y - 0.7 && tmp.copy(w).sub(eye).dot(fwd) > 0.08;
 }
 
 // 顔を向けている方向にいちばん近い写真
@@ -130,15 +129,15 @@ A.frameHooks.push(dt => {
   for (let i = 0; i < 2; i++){
     const st = hs[i];
     const cu = curlOf(i);
-    if (cu === null || !handRaised(i) || pinching(i)){ st.closes.length = 0; st.curled = false; continue; }
-    if (!st.curled && cu < CLOSE){ st.curled = true; st.closes.push(now); }
-    else if (st.curled && cu > OPEN) st.curled = false;
+    if (cu === null || !handRaised(i)){ st.closes.length = 0; st.curled = false; continue; }
+    if (!st.curled && cu > CLOSE){ st.curled = true; st.closes.push(now); }
+    else if (st.curled && cu < OPEN) st.curled = false;
     while (st.closes.length && now - st.closes[0] > WINDOW) st.closes.shift();
     if (st.closes.length >= 2 && !st.curled && now > st.cool){
       st.closes.length = 0;
       st.cool = now + 1.0;
       const m = lookedPhoto();
-      if (m) call(m);
+      if (m){ call(m); A.note && A.note('手招き：写真を呼びました'); }
       else A.note && A.note('呼びたい写真の方を向いてから手招きしてください');
     }
   }

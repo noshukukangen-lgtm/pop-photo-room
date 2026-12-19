@@ -109,7 +109,7 @@ const PARAMS = A.PARAMS = [
     names:{ on:'ON', off:'OFF' } },
   { key:'hires',    label:'近づいたら高画質',  options:['on','color','off'], def:'on',
     names:{ on:'色と形', color:'色だけ', off:'OFF' } },
-  { key:'poke',     label:'指で押して動かす',  options:['on','off'], def:'on',
+  { key:'poke',     label:'両手で押して動かす',  options:['on','off'], def:'on',
     names:{ on:'ON', off:'OFF' } },
   { key:'beckon',   label:'手招きで呼ぶ',     options:['on','off'], def:'on',
     names:{ on:'ON', off:'OFF' } },

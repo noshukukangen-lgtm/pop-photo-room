@@ -1,19 +1,20 @@
-// poke.js — 素手の人差し指で写真を「ちょん」と押すと、その勢いでスーッと動いて、だんだん止まる
-//   ・人差し指の先が、写真の前から表面に当たった瞬間の指の速さ・向きで、写真に勢いをつける
-//     強く弾けば遠くまで、そっと押せばちょっとだけ。ゆっくり触っただけ（つまもうとして近づけたときなど）は動かない
+// poke.js — 素手の両手で写真を「えいっ」と押すと、その勢いでスーッと動いて、だんだん止まる
+//   ・両手（手のひら、または指先）が写真の前から表面に、ほぼ同時（0.35秒以内）に当たったときだけ動く
+//     両手の速さ・向きの平均で写真に勢いをつける。強く押せば遠くまで、そっと押せばちょっとだけ
+//   ・片手や指1本で突いただけでは動かない。ゆっくり触っただけ（つまもうとして近づけたときなど）も動かない
 //   ・切り抜きが ON のときは、人物の所を押したときだけ動く（切り抜いて見えない背景の所は素通り）
 //   ・壁・床・天井に貼った写真は、その面に沿ってだけ滑る（壁の向こうに行かない）
 //   ・床に立たせた全身の写真は、床の上を水平にだけ滑る
 //   ・宙に浮いている写真が滑って壁・床などに近づいたら、そこでピタッと吸い付いて止まる（壁の向こうに消えない）
 //   ・滑っている写真をつまむと、その場で止まる
 //   ・動きは毎フレーム計算するので、Questの画面の速さ（72〜120回/秒）でなめらかに動く。減り方も一定でスーッと止まる
-//   調整パネル「手・表示」の「指で押して動かす」で ON / OFF
+//   調整パネル「手・表示」の「両手で押して動かす」で ON / OFF
 import * as THREE from 'three';
 
 const A = window.APP;
 const { photos, scene } = A;
 
-const MIN_SPEED = 0.35;   // これより遅い指の動き（m/秒）では押したことにしない
+const MIN_SPEED = 0.30;   // これより遅い手の動き（m/秒）では押したことにしない
 const GAIN = 1.1;         // 指の速さの何倍で写真を動かすか
 const MAX_V = 2.5;        // 写真の速さの上限（m/秒）
 const FRICTION = 2.6;     // 減り方（大きいほど早く止まる）。1m/秒で弾くと約40cm滑る
@@ -86,39 +87,56 @@ function startSlide(m, v){
   A.autoArranged = false;
 }
 
-function checkPoke(i, p){
+// 手の当たり判定に使う点：手のひら（中指の付け根）と、人差し指・中指・薬指の先
+const POINTS = ['middle-finger-phalanx-proximal', 'index-finger-tip', 'middle-finger-tip', 'ring-finger-tip'];
+const PAIR = 0.35;                  // 両手がこの時間（秒）の中で同じ写真に当たったら「両手で押した」
+const hits = [null, null];          // 手ごと：最後に写真に当たった { m, t, v }
+
+// 片方の手が写真に当たったかを調べて、当たっていれば hits[i] に記録する（これだけでは写真は動かない）
+function checkHit(i, pts){
   const fast = tipV[i].length() >= MIN_SPEED;
   const seen = new Set();
   for (const m of photos){
     const u = m.userData;
     if (m.parent !== scene || u.splat || u.inParade || u.beckon || !m.visible) continue;
     if (!m.geometry || !m.geometry.parameters || !m.geometry.parameters.widthSegments) continue;
-    // 遠い写真は調べない
     if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
     tmp.copy(m.geometry.boundingSphere.center).applyMatrix4(m.matrixWorld);
-    if (tmp.distanceTo(p) > m.geometry.boundingSphere.radius * m.scale.x + 0.15) continue;
+    if (tmp.distanceTo(pts[0]) > m.geometry.boundingSphere.radius * m.scale.x + 0.3) continue;
     seen.add(m);
-    m.worldToLocal(loc.copy(p));
-    const P = m.geometry.parameters;
-    const ux = loc.x / P.width + 0.5, uy = loc.y / P.height + 0.5;
-    const prev = prevLocal[i].get(m);
-    prevLocal[i].set(m, loc.clone());
-    if (!prev || ux < 0 || ux > 1 || uy < 0 || uy > 1) continue;
-    const s = m.scale.x || 1;
-    const z = surfaceZ(m, ux, uy);
-    const touchNow = loc.z <= z + 0.008 / s && loc.z > z - 0.12 / s;
-    const wasFront = prev.z > z + 0.008 / s;
-    if (!fast || !touchNow || !wasFront) continue;
-    // 写真の方へ向かう動きがあること（横に撫でただけで、たまたま当たったのは除く）
+    const P = m.geometry.parameters, s = m.scale.x || 1;
+    const prevs = prevLocal[i].get(m) || [];
+    const now_ = pts.map(p => m.worldToLocal(p.clone()));
+    prevLocal[i].set(m, now_);
+    if (!fast) continue;
     m.getWorldQuaternion(q);
     nrm.set(0, 0, 1).applyQuaternion(q);
-    if (-tipV[i].dot(nrm) < 0.05) continue;
-    if (!solid(m, ux, uy)) continue;
+    if (-tipV[i].dot(nrm) < 0.05) continue;          // 写真の方へ向かっていない
     if (lastPoke.has(m) && now - lastPoke.get(m) < COOL) continue;
-    lastPoke.set(m, now);
-    startSlide(m, tipV[i]);
+    for (let k = 0; k < now_.length; k++){
+      const lc = now_[k], prev = prevs[k];
+      if (!prev) continue;
+      const ux = lc.x / P.width + 0.5, uy = lc.y / P.height + 0.5;
+      if (ux < 0 || ux > 1 || uy < 0 || uy > 1) continue;
+      const z = surfaceZ(m, ux, uy);
+      const touchNow = lc.z <= z + 0.008 / s && lc.z > z - 0.15 / s;
+      const wasFront = prev.z > z + 0.008 / s;
+      if (!touchNow || !wasFront || !solid(m, ux, uy)) continue;
+      hits[i] = { m, t: now, v: tipV[i].clone() };
+      break;
+    }
   }
   for (const m of prevLocal[i].keys()) if (!seen.has(m)) prevLocal[i].delete(m);
+}
+
+// 両手が同じ写真にほぼ同時に当たったら、両手の速さの平均で滑らせる
+function checkPair(){
+  const a = hits[0], b = hits[1];
+  for (const h of [0, 1]) if (hits[h] && now - hits[h].t > PAIR) hits[h] = null;
+  if (!a || !b || a.m !== b.m || Math.abs(a.t - b.t) > PAIR) return;
+  hits[0] = hits[1] = null;
+  lastPoke.set(a.m, now);
+  startSlide(a.m, a.v.add(b.v).multiplyScalar(0.5));
 }
 
 function slide(dt){
@@ -167,11 +185,11 @@ A.frameHooks.push(dt => {
   slide(dt);
   if (!A.renderer.xr.isPresenting || !on() || !A.handJoint){ trail[0].length = trail[1].length = 0; return; }
   for (let i = 0; i < 2; i++){
-    const j = A.handJoint(i, 'index-finger-tip');
-    if (!j){ trail[i].length = 0; prevLocal[i].clear(); continue; }
-    const p = tmp.copy(j).clone();
-    tipVelocity(i, p, tipV[i]);
-    checkPoke(i, p);
+    const pts = POINTS.map(n => A.handJoint(i, n));
+    if (pts.some(p => !p)){ trail[i].length = 0; prevLocal[i].clear(); hits[i] = null; continue; }
+    tipVelocity(i, pts[0], tipV[i]);          // 手の速さは手のひらで測る
+    checkHit(i, pts.map(p => p.clone()));
   }
+  checkPair();
 });
 A.stopSlides = () => moving.clear();
