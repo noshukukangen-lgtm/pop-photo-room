@@ -432,7 +432,7 @@ const controllers = [0,1].map(i => {
 
   c.addEventListener('selectstart', () => {
     setRay(c);
-    const others = A.uiPanels.filter(p => p.mesh.visible);
+    const others = A.uiPanels.filter(p => p.mesh.visible && (A.laserOn || !p.small));
     const targets = [panel, ...others.map(p => p.mesh)].filter(o => o.visible);
     if (targets.length){
       const ph = raycaster.intersectObjects(targets, false)[0];
@@ -598,8 +598,10 @@ function updateDrag(){
 // パネルのどこを指しているかを毎フレーム調べて、変わったら描き直す
 function updatePanelHover(){
   const ids = [], extra = [];
-  const targets = [panel, ...A.uiPanels.map(p => p.mesh)].filter(o => o.visible);
-  const open = targets.length > 0;
+  // 写真の下の小さなボタン（small）は、光線が OFF なら光線の的にしない（指で触って押す）
+  const targets = [panel, ...A.uiPanels.filter(p => A.laserOn || !p.small).map(p => p.mesh)].filter(o => o.visible);
+  // 光線が OFF でも光線を出すのは、メニュー（パネル・一覧）が出ているときだけ。小さなボタンでは出さない
+  const open = panel.visible || A.uiPanels.some(p => p.mesh.visible && !p.small);
   controllers.forEach((c, i) => {
     const dot = c.userData.dot;
     ids[i] = null; extra[i] = null; c.userData.hoverPanel = null;
