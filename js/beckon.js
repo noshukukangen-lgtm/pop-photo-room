@@ -3,7 +3,7 @@
 //     日本式（手のひらを下にして指をパタパタ）でも、手のひらを上にして指をクイクイでも、どちらでもよい
 //     親指と人差し指でつまんでいるとき（写真をつかむ動き）は手招きにしない
 //   ・呼ぶ写真：顔を向けている方向にいちばん近い写真（視線から 20° 以内）。すでに 50cm より近い写真は呼ばない
-//   ・寄ってくる場所：目の前。写真のいちばん手前の所が目から 30cm になるように止まる
+//   ・寄ってくる場所：目の前。写真のいちばん手前の所が目から 30cm（調整パネルで 15cm〜1m に変えられる）になるように止まる
 //     人物の写真なら、いちばん大きい顔がちょうど目の高さ・正面に来る。写真はこっちを向いてまっすぐ立つ
 //   ・動き：最初はゆっくり動き出し、途中で速くなって、最後はふわっと減速して止まる（遠いほど少し長くかかる。最大1.6秒）
 //   ・壁や床に貼ってあった写真も、はがれて寄ってくる。寄ってくる途中でつまむと、その場で止まる
@@ -13,7 +13,7 @@ import * as THREE from 'three';
 const A = window.APP;
 const { photos, scene, camera, renderer } = A;
 
-const GAP = 0.30;              // 目から写真のいちばん手前までの距離
+const gap = () => A.settings.beckonDist || 0.30;   // 目から写真のいちばん手前までの距離（調整パネル「手招きで来る距離」）
 const OPEN = 0.150, CLOSE = 0.120;   // 指先〜手首の平均距離：これより長いと「伸ばした」、短いと「曲げた」
 const WINDOW = 1.6;            // この時間の中で2回曲げたら手招き
 const PINCH = 0.035;           // 親指と人差し指の先がこれより近いと「つまむ」動き
@@ -91,10 +91,10 @@ function targetOf(m){
   } else if (u.layout && u.layout.top !== undefined && u.layout.bottom !== undefined && u.layout.top - u.layout.bottom > 0.05){
     fp.set(u.layout.cx || 0, u.layout.top - 0.1 / s, 0);
   }
-  // 写真のいちばん手前（飛び出している所）が、目から GAP になるように
+  // 写真のいちばん手前（飛び出している所）が、目から決めた距離になるように
   if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
   const front = Math.max(0, m.geometry.boundingBox.max.z) * s;
-  const p = eye.clone().addScaledVector(fwd, GAP + front);
+  const p = eye.clone().addScaledVector(fwd, gap() + front);
   p.sub(fp.multiplyScalar(s).applyQuaternion(q));
   return { p, q };
 }

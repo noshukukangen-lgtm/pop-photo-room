@@ -113,6 +113,8 @@ const PARAMS = A.PARAMS = [
     names:{ on:'ON', off:'OFF' } },
   { key:'beckon',   label:'手招きで呼ぶ',     options:['on','off'], def:'on',
     names:{ on:'ON', off:'OFF' } },
+  { key:'beckonDist', label:'手招きで来る距離', min:0.15, max:1.0, step:0.05, def:0.3,
+    fmt:v => Math.round(v*100) + 'cm' },
   { key:'lod',      label:'遠くの写真の形を軽く', options:['on','off'], def:'on',
     names:{ on:'ON', off:'OFF' } },
 ];
