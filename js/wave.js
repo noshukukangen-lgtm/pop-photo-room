@@ -13,7 +13,8 @@
 //   ・写真ごとにタイミングを少しずつずらして、みんな一緒には動かない
 //   ・上下の揺れは「揺れの速さ」「揺れの高さ」を使う（「写真が歩いてくる」と同じ設定）
 //   ・動き始めは今の場所からなめらかに、止めると元の場所・向きへスーッと戻る（壁・床に貼っていた写真も元どおり）
-//   ・動いている写真をつまむ・手招きする・両手で押すと、その写真は止まって、今の場所が新しい場所になる
+//   ・動いている写真をつまんでも止まらない。つまんで動かして離すと、離した場所を新しい場所にして、同じ動きを続ける
+//   ・手招きする・両手で押すと、その写真は止まって、今の場所が新しい場所になる
 //   ・動いている場所は保存しない（元の場所を保存したまま）。動きは覚えない（次に開いたときは全部止まっている）
 import * as THREE from 'three';
 
@@ -69,6 +70,19 @@ function setMode(m, mode){
   u.pinned = mode === 'move' ? false : home.pinned;   // 近づく・遠ざかる間はこっちを向く（止めたら元に戻す）
 }
 
+// つまんで動かして離したとき：離した場所・向きを新しい「元の場所」にして、そこから動きを続ける
+function rehome(m, it){
+  const u = m.userData;
+  it.held = false;
+  it.home = { p: m.position.clone(), q: m.quaternion.clone(), pinned: !!u.pinned };
+  u.waveHome = it.home;
+  camera.getWorldPosition(it.cam);
+  const dir = new THREE.Vector3(it.home.p.x - it.cam.x, 0, it.home.p.z - it.cam.z);
+  if (dir.lengthSq() > 0.01) it.dir.copy(dir.normalize());
+  it.from = m.position.clone(); it.t0 = clock; it.cycle = null;
+  if (it.mode === 'move') u.pinned = false;
+}
+
 function finish(m, it){
   const u = m.userData;
   m.position.copy(it.home.p);
@@ -100,7 +114,7 @@ function launch(T){
   let active = 0;
   const waiting = [];
   for (const [m, it] of items){
-    if (it.mode !== 'move') continue;
+    if (it.mode !== 'move' || it.held) continue;   // つまんでいる写真は数えない・選ばない
     if (it.cycle !== null) active++;
     else if (clock - it.t0 > RAMP) waiting.push(m);   // 待つ場所に着いてから
   }
@@ -215,7 +229,9 @@ A.frameHooks.push(dt => {
     launch(T);
     for (const [m, it] of items){
       if (!photos.includes(m)){ items.delete(m); continue; }
-      if (m.parent !== scene || m.userData.beckon){ A.waveDrop(m); continue; }   // つままれた・手招きされた
+      if (m.userData.beckon){ A.waveDrop(m); continue; }   // 手招きされたら止める
+      if (m.parent !== scene){ it.held = true; continue; }  // つまんでいる間は手についていく（止めない）
+      if (it.held) rehome(m, it);                           // 離したら、離した場所を新しい場所にして動きを続ける
       const t = clock - it.t0;
       const ramp = ease(Math.min(1, t / RAMP));
       if (it.mode === 'move'){
