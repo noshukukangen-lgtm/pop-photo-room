@@ -79,8 +79,6 @@ const PARAMS = A.PARAMS = [
     fmt:v => v <= 0 ? '揺れない' : v + '回/秒' },
   { key:'bobAmp',   label:'揺れの高さ',        min:0,    max:0.3,  step:0.01, def:0.05,
     fmt:v => v <= 0 ? '揺れない' : Math.round(v*100) + 'cm' },
-  { key:'wave',     label:'近づいたり遠ざかったり', options:['off','on'], def:'off',
-    names:{ off:'▶ 再生', on:'■ 止める' } },
   { key:'waveNear', label:'一番近いとき',      min:0.3,  max:3,    step:0.1,  def:0.6,
     fmt:v => v.toFixed(1) + 'm' },
   { key:'waveFar',  label:'一番遠いとき',      min:0.5,  max:6,    step:0.1,  def:2.0,

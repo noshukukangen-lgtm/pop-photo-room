@@ -27,7 +27,7 @@ const PAGES = [
   { name:'部屋', rows:[{ type:'room' }, { type:'photolib' }, { type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'vr180' }, { type:'clear' }] },   // VRを出るのは、手のひらの歯車かスティック押し込みの長押し
   { name:'写真', keys:['hires', 'lod', 'depth', 'relief', 'smooth', 'inflate', 'faceFit', 'tear', 'thresh', 'depthCut', 'back'] },
   { name:'動画・動き', keys:['vidBright', 'vidGamma', 'vidSat', 'follow', 'idle', 'parade', 'paradePause', 'walkSpd', 'stopSec', 'bobSpd', 'bobAmp'] },
-  { name:'再生', keys:['wave', 'waveNear', 'waveFar', 'waveSec', 'bobSpd', 'bobAmp'] },
+  { name:'再生', pre:[{ type:'waveAll' }], keys:['waveNear', 'waveFar', 'waveSec', 'bobSpd', 'bobAmp'] },
   { name:'手・表示', keys:['handCut', 'handHole', 'handWide', 'handLen', 'bodyHole', 'fade', 'snap', 'poke', 'beckon', 'beckonDist'] },
 ];
 // どのページにも入っていない項目（あとで増えたもの）は、最後のページに入れる
@@ -37,7 +37,7 @@ const PAGES = [
   for (const p of PARAMS) if (!listed.has(p.key)) last.keys.push(p.key);
   for (const pg of PAGES) if (pg.keys){
     pg.keys = pg.keys.filter(k => PARAMS.some(p => p.key === k));
-    pg.rows = pg.keys.map(k => { const p = PARAMS.find(q => q.key === k); return { type: p.options ? 'cycle' : 'num', p }; });
+    pg.rows = [...(pg.pre || []), ...pg.keys.map(k => { const p = PARAMS.find(q => q.key === k); return { type: p.options ? 'cycle' : 'num', p }; })];
   }
 }
 const MAXR = Math.max(...PAGES.map(pg => pg.rows.length));
@@ -119,6 +119,11 @@ function rowButtons(r, i){
   else if (r.type === 'arrange') list = [
     { x0:420, x1:650, y0, y1, text:'前に並べる', act:() => { A.arrangeAround('front'); A.drawPanel(); } },
     { x0:660, x1:1000, y0, y1, text:'取り囲む', act:() => { A.arrangeAround('around'); A.drawPanel(); } },
+  ];
+  else if (r.type === 'waveAll') list = [
+    { x0:300, x1:525, y0, y1, text:'近づく', act:() => { A.waveAll && A.waveAll('move'); A.drawPanel(); } },
+    { x0:535, x1:760, y0, y1, text:'上下だけ', act:() => { A.waveAll && A.waveAll('bob'); A.drawPanel(); } },
+    { x0:770, x1:1000, y0, y1, text:'止める', act:() => { A.waveAll && A.waveAll('off'); A.drawPanel(); } },
   ];
   else if (r.type === 'vr180') list = [
     { x0:660, x1:1000, y0, y1, text:'元に戻す', act:() => {
@@ -213,6 +218,7 @@ A.drawPanel = () => {
       g.fillText(nm.length > 11 ? nm.slice(0, 10) + '…' : nm, 132, cy);
     }
     if (r.type === 'arrange') g.fillText('並べ直す', 36, cy);
+    if (r.type === 'waveAll') g.fillText('全部の写真', 36, cy);
     if (r.type === 'exit') g.fillText('VRモードを終わる', 36, cy);
     if (r.type === 'vr180') g.fillText('VR180の向き・距離感', 36, cy);
     if (r.type === 'clear') g.fillText(`この部屋 ${photos.length} 枚` + ((A.people || []).length ? `・人物 ${A.people.length}` : ''), 36, cy);
@@ -257,7 +263,7 @@ function placeMenu(mesh){
 }
 A.placeMenu = placeMenu;
 // メニューが出ているか（出ている間は、何もない所をつまんでもVR180の映像をつかまない）
-A.panelOpen = () => panel.visible || A.uiPanels.some(p => p.mesh.visible);
+A.panelOpen = () => panel.visible || A.uiPanels.some(p => p.mesh.visible && !p.small);   // 写真の下の小さなボタン（small）はメニューに数えない
 // パネルが今、自分から見えているか（正面の左右およそ40°以内・3m以内）
 const viewV = new THREE.Vector3(), viewD = new THREE.Vector3(), viewE = new THREE.Vector3();
 function inView(mesh){
