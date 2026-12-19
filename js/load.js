@@ -178,7 +178,6 @@ async function readPopFile(file, label){
 const EYE_FALLBACK = 1.5;   // まだVRに入っていないときの目の高さ（m）
 const GAP = 0.05;           // 写真どうしのすき間の目安（m）
 const RADIUS = 1.0;         // 自分からの距離（m）
-const SPAN = Math.PI * 2;   // 並べる範囲（自分の周りぐるっと＝360°）
 
 // 切り抜きの範囲から「人の大きさ」を決める（top・bottom は写真の中での高さ）
 A.personLayout = (M, gw, gh, w, h) => {
@@ -209,7 +208,17 @@ A.personLayout = (M, gw, gh, w, h) => {
 const sizeOf = m => m.userData.userScale || m.userData.layout.s;
 
 const tmpC = new THREE.Vector3(), tmpF = new THREE.Vector3();
-A.arrangeAround = () => {
+// 並べ方：'around'＝自分の周りぐるっと360°、'front'＝目の前の45°（正面から左右22.5°ずつ）
+//   最後に選んだ並べ方を覚えておき、VRに入ったときの自動の並べ直しもそれに合わせる
+A.arrangeMode = (() => { try { return localStorage.getItem('popPhotoArrangeMode') || 'around'; } catch (e) { return 'around'; } })();
+A.arrangeFront = () => A.arrangeAround('front');
+A.arrangeAround = (mode) => {
+  if (mode === 'front' || mode === 'around'){
+    A.arrangeMode = mode;
+    try { localStorage.setItem('popPhotoArrangeMode', mode); } catch (e) {}
+  }
+  const front = A.arrangeMode === 'front';
+  const SPAN = front ? Math.PI / 4 : Math.PI * 2;
   if (!photos.length) return;
   A.releaseAll();
   const inXR = renderer.xr.isPresenting;
@@ -232,8 +241,9 @@ A.arrangeAround = () => {
   let acc = 0;
   photos.forEach((m, i) => {
     const L = m.userData.layout, s = sizeOf(m);
-    // 1枚目の真ん中が正面（a = 0）。そこから右回りに進む
-    const a = -(acc + angles[i] * k / 2 - angles[0] * k / 2);
+    // 取り囲む：1枚目の真ん中が正面（a = 0）。そこから右回りに進む
+    // 前に並べる：左端（+22.5°）から右端（−22.5°）へ、全体の真ん中が正面に来るように
+    const a = front ? SPAN / 2 - (acc + angles[i] * k / 2) : -(acc + angles[i] * k / 2 - angles[0] * k / 2);
     acc += angles[i] * k;
     const dx = tmpF.x * Math.cos(a) + tmpF.z * Math.sin(a);
     const dz = -tmpF.x * Math.sin(a) + tmpF.z * Math.cos(a);
@@ -251,7 +261,7 @@ A.arrangeAround = () => {
     m.translateX(-s * L.cx);     // 人が写真の真ん中にいなくても、自分の方を向くように
   });
   A.autoArranged = true;
-  status.textContent = `${photos.length} 枚で自分の周りを取り囲みました。`;
+  status.textContent = front ? `${photos.length} 枚を目の前に並べました。` : `${photos.length} 枚で自分の周りを取り囲みました。`;
 };
 
 // VRに入ったら、自分の位置と向きに合わせて並べ直す

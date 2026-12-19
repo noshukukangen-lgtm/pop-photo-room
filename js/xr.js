@@ -116,7 +116,8 @@ function rowButtons(r, i){
     { x0:660, x1:1000, y0, y1, text:'選ぶ・しまう', act:() => { if (A.openLibrary){ panel.visible = false; A.openLibrary(panel); } } },
   ];
   else if (r.type === 'arrange') list = [
-    { x0:660, x1:1000, y0, y1, text:'取り囲む', act:() => { A.arrangeAround(); A.drawPanel(); } },
+    { x0:420, x1:650, y0, y1, text:'前に並べる', act:() => { A.arrangeAround('front'); A.drawPanel(); } },
+    { x0:660, x1:1000, y0, y1, text:'取り囲む', act:() => { A.arrangeAround('around'); A.drawPanel(); } },
   ];
   else if (r.type === 'vr180') list = [
     { x0:660, x1:1000, y0, y1, text:'元に戻す', act:() => {
