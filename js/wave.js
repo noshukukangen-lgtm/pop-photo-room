@@ -1,8 +1,10 @@
 // wave.js — 写真の「再生」：上下にふわふわ揺れながら近づいたり遠ざかったり、または上下に揺れるだけ
 //   写真ごとに動きを選べる（3種類）：
 //     ・止まる
-//     ・近づく・遠ざかる：上下に揺れながら、決めた範囲（一番近いとき〜一番遠いとき）で自分の方へ寄ったり離れたりをくり返す
+//     ・近づく・遠ざかる：上下に揺れながら、ふだんは「一番遠いとき」の距離で待っていて、順番に「一番近いとき」まで寄ってきて、また戻る
 //       （動き始めたときの自分の位置から、その写真の方へ向かう線の上を行ったり来たりする）
+//       一度に寄ってくるのは「同時に寄ってくる枚数」まで（最初は3枚）。ほかの写真は後ろで揺れながら待つ
+//       次にどの写真が来るか・いつ来るかは毎回ランダム（同じ写真が続けて来にくいようにしてある）
 //     ・上下だけ：今の場所のまま、上下にふわふわ揺れるだけ
 //   選び方：
 //     ・写真ごと：写真をつまんで離すと、写真の下に「動き：○○」の小さなボタンが5秒出る。指で触る（または光線で押す）たびに
@@ -22,8 +24,8 @@ const RAMP = 1.2;                // 動き出すまでの時間（秒）
 const BACK = 0.8;                // 止めたとき、元の場所へ戻るまでの時間（秒）
 const CHIP_SEC = 5;              // 写真の下のボタンが出ている時間（秒）
 
-let clock = 0, count = 0;
-const items = new Map();         // 写真 → { mode, home: {p, q, pinned}, cam, dir, phase, bobPhase, t0 }
+let clock = 0, count = 0, nextLaunch = 0, lastPick = null;
+const items = new Map();         // 写真 → { mode, home: {p, q, pinned}, cam, dir, bobPhase, t0, from, cycle }
 const returning = new Map();     // 写真 → { it, from, fromQ, t }
 const MODES = ['off', 'move', 'bob'];
 const NAMES = { off: '動き：止まる', move: '動き：近づく・遠ざかる', bob: '動き：上下だけ' };
@@ -61,8 +63,8 @@ function setMode(m, mode){
   const dir = new THREE.Vector3(home.p.x - cam.x, 0, home.p.z - cam.z);
   if (dir.lengthSq() < 0.01) dir.copy(fwd); else dir.normalize();
   const k = count++;
-  items.set(m, { mode, home, cam, dir, phase: (k * 0.618) % 1 * Math.PI * 2, bobPhase: k * 1.7, t0: clock,
-                 from: m.position.clone() });
+  items.set(m, { mode, home, cam, dir, bobPhase: k * 1.7, t0: clock, from: m.position.clone(),
+                 cycle: null });          // cycle：寄ってきている途中なら、寄り始めた時刻。待っている間は null
   u.waveHome = home;               // 保存（storage.js）は動いている場所ではなく、この元の場所を使う
   u.pinned = mode === 'move' ? false : home.pinned;   // 近づく・遠ざかる間はこっちを向く（止めたら元に戻す）
 }
@@ -91,6 +93,25 @@ A.waveAll = mode => {
   if (mode !== 'off' && !n) A.note && A.note('動かせる写真がありません');
 };
 A.waveCount = () => items.size;
+
+// 次に寄ってくる写真をランダムに選ぶ（寄ってきている枚数が上限より少ないとき）
+function launch(T){
+  const max = Math.max(1, Math.round(settings.waveMax || 3));
+  let active = 0;
+  const waiting = [];
+  for (const [m, it] of items){
+    if (it.mode !== 'move') continue;
+    if (it.cycle !== null) active++;
+    else if (clock - it.t0 > RAMP) waiting.push(m);   // 待つ場所に着いてから
+  }
+  if (active >= max || !waiting.length || clock < nextLaunch) return;
+  let pool = waiting.length > 1 ? waiting.filter(m => m !== lastPick) : waiting;
+  const m = pool[Math.floor(Math.random() * pool.length)];
+  items.get(m).cycle = clock;
+  lastPick = m;
+  // 次が来るまでの間もランダムに（平均すると、上限の枚数がちょうど入れ替わりで寄ってくる間隔）
+  nextLaunch = clock + T / max * (0.4 + Math.random() * 1.2);
+}
 
 // ===== 写真の下の小さなボタン（つまんで離したときに出る） =====
 const CW = 512, CH = 112, W = 0.2, H = W * CH / CW;
@@ -190,13 +211,20 @@ A.frameHooks.push(dt => {
     const T = Math.max(1, settings.waveSec || 8);
     const n = near(), f = far();
     const bobAmp = settings.bobAmp ?? 0.05, bobSpd = settings.bobSpd ?? 1.5;
+    launch(T);
     for (const [m, it] of items){
       if (!photos.includes(m)){ items.delete(m); continue; }
       if (m.parent !== scene || m.userData.beckon){ A.waveDrop(m); continue; }   // つままれた・手招きされた
       const t = clock - it.t0;
       const ramp = ease(Math.min(1, t / RAMP));
       if (it.mode === 'move'){
-        const d = n + (f - n) * (0.5 - 0.5 * Math.cos(2 * Math.PI * t / T + it.phase));
+        // 待っている間は一番遠い所。寄ってくるときは 遠い → 近い → 遠い を1往復の時間で
+        let d = f;
+        if (it.cycle !== null){
+          const p = (clock - it.cycle) / T;
+          if (p >= 1) it.cycle = null;
+          else d = f - (f - n) * (0.5 - 0.5 * Math.cos(2 * Math.PI * p));
+        }
         pos.set(it.cam.x + it.dir.x * d, it.home.p.y, it.cam.z + it.dir.z * d);
       } else pos.copy(it.home.p);
       if (bobSpd > 0) pos.y += bobAmp * Math.sin(2 * Math.PI * bobSpd * t + it.bobPhase);

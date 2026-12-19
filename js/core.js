@@ -83,6 +83,8 @@ const PARAMS = A.PARAMS = [
     fmt:v => v.toFixed(1) + 'm' },
   { key:'waveFar',  label:'一番遠いとき',      min:0.5,  max:6,    step:0.1,  def:2.0,
     fmt:v => v.toFixed(1) + 'm' },
+  { key:'waveMax',  label:'同時に寄ってくる枚数', min:1, max:10,  step:1,    def:3,
+    fmt:v => v + '枚' },
   { key:'waveSec',  label:'1往復の時間',       min:2,    max:30,   step:1,    def:8,
     fmt:v => v + '秒' },
   { key:'vidBright',label:'動画の明るさ',      min:0.4,  max:1.5,  step:0.05, def:1,
