@@ -91,7 +91,7 @@ function checkPoke(i, p){
   const seen = new Set();
   for (const m of photos){
     const u = m.userData;
-    if (m.parent !== scene || u.splat || u.inParade || !m.visible) continue;
+    if (m.parent !== scene || u.splat || u.inParade || u.beckon || !m.visible) continue;
     if (!m.geometry || !m.geometry.parameters || !m.geometry.parameters.widthSegments) continue;
     // 遠い写真は調べない
     if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
@@ -123,7 +123,7 @@ function checkPoke(i, p){
 
 function slide(dt){
   for (const [m, st] of moving){
-    if (!photos.includes(m) || m.parent !== scene){ moving.delete(m); continue; }   // 消された・つままれた → 止める
+    if (!photos.includes(m) || m.parent !== scene || m.userData.beckon){ moving.delete(m); continue; }   // 消された・つままれた → 止める
     m.position.addScaledVector(st.v, dt);
     st.v.multiplyScalar(Math.exp(-FRICTION * dt));
     m.updateMatrixWorld(true);

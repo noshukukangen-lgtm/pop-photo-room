@@ -111,6 +111,8 @@ const PARAMS = A.PARAMS = [
     names:{ on:'色と形', color:'色だけ', off:'OFF' } },
   { key:'poke',     label:'指で押して動かす',  options:['on','off'], def:'on',
     names:{ on:'ON', off:'OFF' } },
+  { key:'beckon',   label:'手招きで呼ぶ',     options:['on','off'], def:'on',
+    names:{ on:'ON', off:'OFF' } },
   { key:'lod',      label:'遠くの写真の形を軽く', options:['on','off'], def:'on',
     names:{ on:'ON', off:'OFF' } },
 ];
