@@ -27,6 +27,7 @@ const PAGES = [
   { name:'部屋', rows:[{ type:'room' }, { type:'photolib' }, { type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'vr180' }, { type:'clear' }] },   // VRを出るのは、手のひらの歯車かスティック押し込みの長押し
   { name:'写真', keys:['hires', 'lod', 'depth', 'relief', 'smooth', 'inflate', 'faceFit', 'tear', 'thresh', 'depthCut', 'back'] },
   { name:'動画・動き', keys:['vidBright', 'vidGamma', 'vidSat', 'follow', 'idle', 'parade', 'paradePause', 'walkSpd', 'stopSec', 'bobSpd', 'bobAmp'] },
+  { name:'再生', keys:['wave', 'waveNear', 'waveFar', 'waveSec', 'bobSpd', 'bobAmp'] },
   { name:'手・表示', keys:['handCut', 'handHole', 'handWide', 'handLen', 'bodyHole', 'fade', 'snap', 'poke', 'beckon', 'beckonDist'] },
 ];
 // どのページにも入っていない項目（あとで増えたもの）は、最後のページに入れる

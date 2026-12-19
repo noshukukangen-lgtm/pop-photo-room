@@ -2,7 +2,7 @@
 //   ・手招きの見分け方：手を胸より上・顔より前に上げて、指（人差し指・中指・薬指）を2回曲げ伸ばしする（1.6秒以内）
 //     日本式（手のひらを下にして指をパタパタ）でも、手のひらを上にして指をクイクイでも、どちらでもよい
 //     人差し指・中指・薬指の3本とも曲げたときだけ数える（人差し指だけ曲げる「つまむ」動きは手招きにならない）
-//   ・呼ぶ写真：顔を向けている方向にいちばん近い写真（視線から 20° 以内）。すでに 50cm より近い写真は呼ばない
+//   ・呼ぶ写真：顔を向けている方向、または目から手招きしている手の方向にある写真（線から 20° 以内）。すでに 50cm より近い写真は呼ばない
 //   ・寄ってくる場所：目の前。写真のいちばん手前の所が目から 30cm（調整パネルで 15cm〜1m に変えられる）になるように止まる
 //     人物の写真なら、いちばん大きい顔がちょうど目の高さ・正面に来る。写真はこっちを向いてまっすぐ立つ
 //   ・動き：最初はゆっくり動き出し、途中で速くなって、最後はふわっと減速して止まる（遠いほど少し長くかかる。最大1.6秒）
@@ -50,24 +50,65 @@ function handRaised(i){
   return w.y > eye.y - 0.7 && tmp.copy(w).sub(eye).dot(fwd) > 0.08;
 }
 
-// 顔を向けている方向にいちばん近い写真
-function lookedPhoto(){
+// 呼ぶ写真を選ぶ
+//   2本の線で探す：①顔を向けている方向（視線）、②目から手招きしている手の方へ伸ばした線（手を写真に重ねて呼べる）
+//   線が写真の上（切り抜きが ON なら人物の所）を通っていれば、その写真（視線を優先）。何枚も通っていれば手前の写真
+//   どれも通っていなければ、線からの角度がいちばん小さい写真（写真の端までの角度で測るので、遠くの小さい写真も選べる）
+//   ※前は写真を囲む球で測っていたため、近くの大きい写真が広い範囲を横取りして、遠くの写真が呼べないことがあった
+const ray = new THREE.Ray(), plane = new THREE.Plane(), hit = new THREE.Vector3(), nrm = new THREE.Vector3(), q = new THREE.Quaternion();
+const lp = new THREE.Vector3(), cp = new THREE.Vector3(), dir = new THREE.Vector3();
+function scoreFor(m, origin, d){
+  const g = m.geometry.parameters, u = m.userData;
+  m.getWorldQuaternion(q);
+  nrm.set(0, 0, 1).applyQuaternion(q);
+  m.getWorldPosition(cp);
+  plane.setFromNormalAndCoplanarPoint(nrm, cp);
+  ray.set(origin, d);
+  let dist = origin.distanceTo(cp);
+  if (ray.intersectPlane(plane, hit)){
+    m.worldToLocal(lp.copy(hit));
+    const ux = lp.x / g.width + 0.5, uy = lp.y / g.height + 0.5;
+    if (ux >= 0 && ux <= 1 && uy >= 0 && uy <= 1){
+      const cut = m.material && m.material.uniforms && m.material.uniforms.uCut && m.material.uniforms.uCut.value > 0.5;
+      let solid = true;
+      if (cut && u.M){
+        const x = Math.round(ux * (u.gw - 1)), y = Math.round((1 - uy) * (u.gh - 1));
+        solid = u.M[y * u.gw + x] >= (A.settings.thresh || 0.5);
+      }
+      if (solid) return { a: 0, dist: origin.distanceTo(hit) };
+    }
+    // 写真の面の上で、線にいちばん近い写真の中の点までの角度
+    lp.x = Math.max(-g.width / 2, Math.min(g.width / 2, lp.x));
+    lp.y = Math.max(-g.height / 2, Math.min(g.height / 2, lp.y)); lp.z = 0;
+    m.localToWorld(lp);
+    return { a: d.angleTo(dir.copy(lp).sub(origin)), dist };
+  }
+  return { a: d.angleTo(dir.copy(cp).sub(origin)), dist };
+}
+function lookedPhoto(i){
   camera.getWorldPosition(eye);
   camera.getWorldDirection(fwd);
-  let best = null, ba = ANGLE;
-  for (const m of photos){
-    const u = m.userData;
-    if (m.parent !== scene || !m.visible || u.splat || u.inParade) continue;
-    if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
-    c.copy(m.geometry.boundingSphere.center).applyMatrix4(m.matrixWorld);
-    const d = c.distanceTo(eye);
-    if (d < 0.5) continue;
-    // 大きい写真は、写真の端の方を見ていても当たるようにする
-    const r = m.geometry.boundingSphere.radius * m.scale.x;
-    const a = Math.max(0, fwd.angleTo(tmp.copy(c).sub(eye)) - Math.atan2(r * 0.6, d));
-    if (a < ba){ ba = a; best = m; }
-  }
-  return best;
+  const rays = [fwd.clone()];
+  const hand = A.handJoint(i, 'middle-finger-phalanx-proximal');
+  if (hand){ const hd = hand.clone().sub(eye); if (hd.lengthSq() > 1e-4) rays.push(hd.normalize()); }
+  // 線ごとにいちばん合う写真を探す。視線が写真の上を通っていれば視線を優先、次に手の線、どちらも外れていれば角度の小さい方
+  const bests = rays.map(d => {
+    let best = null, bs = { a: ANGLE, dist: Infinity };
+    for (const m of photos){
+      const u = m.userData;
+      if (m.parent !== scene || !m.visible || u.splat || u.inParade || u.beckon) continue;
+      if (!m.geometry || !m.geometry.parameters || !m.geometry.parameters.width) continue;
+      m.getWorldPosition(c);
+      if (c.distanceTo(eye) < 0.5) continue;
+      const s = scoreFor(m, eye, d);
+      if (s.a < bs.a - 1e-6 || (s.a === 0 && bs.a === 0 && s.dist < bs.dist)){ bs = s; best = m; }
+    }
+    return { m: best, a: bs.a };
+  });
+  const onPhoto = bests.find(b => b.m && b.a === 0);
+  if (onPhoto) return onPhoto.m;
+  const b = bests.filter(x => x.m).sort((x, y) => x.a - y.a)[0];
+  return b ? b.m : null;
 }
 
 // 目の前に来たときの位置と向き
@@ -99,6 +140,7 @@ function targetOf(m){
 }
 
 function call(m){
+  A.waveDrop && A.waveDrop(m);
   const { p, q } = targetOf(m);
   const dist = m.position.distanceTo(p);
   flights.set(m, { p0: m.position.clone(), q0: m.quaternion.clone(), p1: p, q1: q, t: 0, dur: Math.min(1.6, 0.6 + dist * 0.2) });
@@ -136,7 +178,7 @@ A.frameHooks.push(dt => {
     if (st.closes.length >= 2 && !st.curled && now > st.cool){
       st.closes.length = 0;
       st.cool = now + 1.0;
-      const m = lookedPhoto();
+      const m = lookedPhoto(i);
       if (m){ call(m); A.note && A.note('手招き：写真を呼びました'); }
       else A.note && A.note('呼びたい写真の方を向いてから手招きしてください');
     }

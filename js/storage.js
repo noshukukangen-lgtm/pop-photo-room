@@ -216,6 +216,8 @@ const grabbed = [null, null];
 // ---------- 動かした・消したら保存（2秒ごと＋離したとき・VRを出たとき・画面が隠れるとき） ----------
 // こっちを向いて回っている分は保存せず、「置いた向き」（baseQ）で保存する
 function poseOf(m){
+  const w = m.userData.waveHome;   // 「再生」で動いている間は、元の場所を保存する（wave.js）
+  if (w) return new THREE.Matrix4().compose(w.p, w.q, m.scale);
   return new THREE.Matrix4().compose(m.position, m.userData.baseQ || m.quaternion, m.scale);
 }
 const relOf = m => new THREE.Matrix4().multiplyMatrices(MaInv, poseOf(m)).toArray();
@@ -223,7 +225,7 @@ const relOf = m => new THREE.Matrix4().multiplyMatrices(MaInv, poseOf(m)).toArra
 A.relOf = relOf;
 A.canSaveRel = () => !renderer.xr.isPresenting || anchorReady || !localStorage.getItem(anchorKey(A.curRoom));
 const keyOf = m => poseOf(m).elements.map(v => v.toFixed(3)).join(',') +
-  (m.userData.cut ? 'c' : '') + (m.userData.pinned ? 'p' : '');
+  (m.userData.cut ? 'c' : '') + ((m.userData.waveHome ? m.userData.waveHome.pinned : m.userData.pinned) ? 'p' : '');
 
 const known = new Set();
 let saving = false, again = false;
@@ -246,7 +248,7 @@ async function saveChanges(){
         const rec = await dbGet(u.id);
         if (!rec) continue;
         if (relDue){
-          rec.rel = relOf(m); rec.cut = !!u.cut; rec.pinned = !!u.pinned; rec.room = u.room || A.curRoom;
+          rec.rel = relOf(m); rec.cut = !!u.cut; rec.pinned = !!(u.waveHome ? u.waveHome.pinned : u.pinned); rec.room = u.room || A.curRoom;
           u.rel = rec.rel; u.saveKey = k;
         }
         rec.userScale = u.userScale || null;

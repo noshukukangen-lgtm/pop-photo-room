@@ -70,6 +70,7 @@ function standing(m){
 }
 
 function startSlide(m, v){
+  A.waveDrop && A.waveDrop(m);
   const u = m.userData;
   const vel = v.clone().multiplyScalar(GAIN);
   let plane = null, flat = false;
