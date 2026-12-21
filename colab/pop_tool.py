@@ -3,7 +3,8 @@
 #   切り抜き：BiRefNet-V2（2026年11月・おすすめ）か BiRefNet_HR（これまで）。start(cut='v2') のように選ぶ
 #     （顔の範囲で欠けた所は埋める。顔の範囲はPNGに書いておき、アプリが顔の形に使う）
 #   アップスケール：長い辺が UPSCALE_BELOW より小さい写真（インスタ・LINEの写真など）だけ、AI（Real-ESRGAN x4plus）で
-#     長い辺 UPSCALE_TO まで大きくしてから処理する。start(upscale=False) でオフ、start(below=2000, to=4000) で境目と大きさを変える
+#     長い辺 UPSCALE_TO まで大きくしてから処理する。肌の質感が残るよう、自然寄りの設定1つにしてある（ノートに設定欄はなし）
+#     変えたいときは下の UPSCALE_〜 の数字を直す（start(upscale=False) でオフにもできる）
 #   奥行き：Depth Pro 2（Apple・2026年11月。くっきり・写真のカメラ情報も使う）か Depth-Anything-V2-Large（これまで）
 #     start(depth='pro2', size='l') のように選ぶ。Depth Pro 2 の学習済みデータは研究目的の利用条件
 #
@@ -30,7 +31,8 @@ FACE_FIX = True     # 顔の範囲は切り抜きで消さない（横顔の鼻�
 UPSCALE = True       # 小さい写真をAIで大きくしてから立体にする（False でオフ＝これまでどおり）
 UPSCALE_BELOW = 2000 # 長い辺がこれより小さい写真だけ大きくする（最近のスマホ写真＝4000くらいは、そのまま通す）
 UPSCALE_TO = 4000    # 大きくしたあとの長い辺（AIは最大4倍まで。横1080の写真なら約4倍）
-UPSCALE_MIX = 1.0    # AIの強さ（0〜1）。顔が作り物っぽく見えるときは 0.7 くらいに下げると、ふつうの拡大と混ざって自然になる
+UPSCALE_MIX = 0.7    # AIの強さ（0〜1）。自然寄りのおすすめ：AIを7割、ふつうの拡大を3割混ぜて、肌がツルッとしすぎず、シワや質感が残るようにする
+                     # 顔の補正AI（GFPGANなど）は使わない（顔が作り物っぽくなるため）
 IMG_EXT = ('.jpg', '.jpeg', '.png', '.heic', '.heif', '.webp')
 
 try:
