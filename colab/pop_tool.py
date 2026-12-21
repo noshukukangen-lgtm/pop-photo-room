@@ -2,6 +2,8 @@
 #   左半分＝写真、右半分＝ 赤:奥行き上位8bit / 緑:奥行き下位8bit / 青:切り抜き
 #   切り抜き：BiRefNet-V2（2026年11月・おすすめ）か BiRefNet_HR（これまで）。start(cut='v2') のように選ぶ
 #     （顔の範囲で欠けた所は埋める。顔の範囲はPNGに書いておき、アプリが顔の形に使う）
+#   アップスケール：長い辺が UPSCALE_BELOW より小さい写真（インスタ・LINEの写真など）だけ、AI（Real-ESRGAN x4plus）で
+#     長い辺 UPSCALE_TO まで大きくしてから処理する。start(upscale=False) でオフ、start(below=2000, to=4000) で境目と大きさを変える
 #   奥行き：Depth Pro 2（Apple・2026年11月。くっきり・写真のカメラ情報も使う）か Depth-Anything-V2-Large（これまで）
 #     start(depth='pro2', size='l') のように選ぶ。Depth Pro 2 の学習済みデータは研究目的の利用条件
 #
@@ -25,6 +27,10 @@ CUT_AI = 'v2'        # 切り抜きAI：'v2'（BiRefNet-V2・おすすめ）か 
 DEPTH_AI = 'pro2'    # 'pro2'（Depth Pro 2）か 'v2'（Depth-Anything-V2-Large）
 PRO2_SIZE = 'l'      # Depth Pro 2 の大きさ：'s'・'b'・'l'（おすすめ）・'h'（最大）
 FACE_FIX = True     # 顔の範囲は切り抜きで消さない（横顔の鼻や、肌と背景が似ている所が欠けないように）
+UPSCALE = True       # 小さい写真をAIで大きくしてから立体にする（False でオフ＝これまでどおり）
+UPSCALE_BELOW = 2000 # 長い辺がこれより小さい写真だけ大きくする（最近のスマホ写真＝4000くらいは、そのまま通す）
+UPSCALE_TO = 4000    # 大きくしたあとの長い辺（AIは最大4倍まで。横1080の写真なら約4倍）
+UPSCALE_MIX = 1.0    # AIの強さ（0〜1）。顔が作り物っぽく見えるときは 0.7 くらいに下げると、ふつうの拡大と混ざって自然になる
 IMG_EXT = ('.jpg', '.jpeg', '.png', '.heic', '.heif', '.webp')
 
 try:
@@ -33,7 +39,7 @@ try:
 except Exception:
     pass
 
-_cut = _depth = _pro2 = _H = None
+_cut = _depth = _pro2 = _H = _U = None
 _pro2_long = 1536    # Depth Pro 2 に渡す写真の長い辺（GPUのメモリで決める）
 
 
@@ -145,6 +151,26 @@ def _heads():
     return _H
 
 
+def _upscaler():
+    """アップスケールの部品（upscale.py）を、いつも最新にして読み込む"""
+    global _U
+    if _U is None:
+        import importlib, time, urllib.request
+        p = '/content/upscale.py'
+        try:
+            urllib.request.urlretrieve('https://raw.githubusercontent.com/noshukukangen-lgtm/pop-photo-room/main/colab/upscale.py'
+                                       f'?t={int(time.time())}', p)
+        except Exception:
+            if not os.path.exists(p):
+                raise
+        if '/content' not in sys.path:
+            sys.path.insert(0, '/content')
+        import upscale
+        _U = importlib.reload(upscale)
+        _U.model()
+    return _U
+
+
 def _models():
     global _cut, _depth
     import torch
@@ -247,6 +273,13 @@ def _depthmap(img):
 def make_pop(src_path, out_path):
     img = ImageOps.exif_transpose(Image.open(src_path)).convert('RGB')
     img.thumbnail((LONG_SIDE, LONG_SIDE), Image.LANCZOS)
+    up = None
+    if UPSCALE and max(img.size) < UPSCALE_BELOW:
+        before = img.size
+        img = _upscaler().upscale(img, min(UPSCALE_TO, LONG_SIDE), UPSCALE_MIX)
+        if img.size != before:
+            up = f'{before[0]}x{before[1]}->{img.size[0]}x{img.size[1]}'
+            print(f'  アップスケール：{before[0]}×{before[1]} → {img.size[0]}×{img.size[1]}')
     w, h = img.size
     mask = _mask(img)
     H = _heads()
@@ -271,16 +304,28 @@ def make_pop(src_path, out_path):
     # 顔の範囲（写真の幅・高さに対する割合）。アプリは、ここだけふくらみを弱めて奥行きAIの形を出す
     info.add_text('pop-heads', json.dumps([{'cx': round(cx / w, 5), 'cy': round(cy / h, 5), 'rx': round(rx / w, 5),
                                             'ry': round(ry / h, 5)} for cx, cy, rx, ry in heads]))
+    if up:                                             # AIで大きくした写真の印（元の大きさ→大きくしたあと）
+        info.add_text('pop-upscale', json.dumps({'ai': 'realesrgan-x4plus', 'size': up, 'mix': UPSCALE_MIX}))
     if meters:                                         # 本当の距離の目安（あとでアプリが実物どおりの厚みにするのに使う）
         info.add_text('pop-depth-meters', json.dumps(meters))
     out.save(out_path, pnginfo=info, compress_level=6)
 
 
-def start(upload=False, depth=None, size=None, face=None, cut=None):
-    """depth：'pro2'（Depth Pro 2）か 'v2'（Depth-Anything-V2-Large）。size：Depth Pro 2 の大きさ 's'・'b'・'l'・'h'
+def start(upload=False, depth=None, size=None, face=None, cut=None, upscale=None, below=None, to=None, mix=None):
+    """upscale：True なら、長い辺が below より小さい写真を、AIで長い辺 to まで大きくしてから作る
+    mix：アップスケールのAIの強さ（0〜1。1＝AIそのまま）
+    depth：'pro2'（Depth Pro 2）か 'v2'（Depth-Anything-V2-Large）。size：Depth Pro 2 の大きさ 's'・'b'・'l'・'h'
     face：True なら顔の範囲は切り抜きで消さない
     cut：切り抜きAI。'v2'（BiRefNet-V2・おすすめ）か 'hr'（BiRefNet_HR・これまで）"""
-    global DEPTH_AI, PRO2_SIZE, _pro2, FACE_FIX, CUT_AI, _cut
+    global DEPTH_AI, PRO2_SIZE, _pro2, FACE_FIX, CUT_AI, _cut, UPSCALE, UPSCALE_BELOW, UPSCALE_TO, UPSCALE_MIX
+    if upscale is not None:
+        UPSCALE = bool(upscale)
+    if below:
+        UPSCALE_BELOW = int(below)
+    if to:
+        UPSCALE_TO = int(to)
+    if mix is not None:
+        UPSCALE_MIX = float(mix)
     if cut and cut != CUT_AI:
         CUT_AI, _cut = cut, None
     if face is not None:
@@ -312,6 +357,9 @@ def start(upload=False, depth=None, size=None, face=None, cut=None):
         _pro2_model()
     _models()
     _heads()
+    if UPSCALE:
+        _upscaler()
+        print(f'アップスケール：オン（長い辺が {UPSCALE_BELOW} より小さい写真を、{min(UPSCALE_TO, LONG_SIDE)} まで大きくします）')
     names = sorted(f for f in os.listdir(in_dir) if f.lower().endswith(IMG_EXT))
     if not names:
         print('写真がありません')
