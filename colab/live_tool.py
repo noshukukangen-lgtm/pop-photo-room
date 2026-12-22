@@ -94,15 +94,33 @@ def _weights():
     raise RuntimeError(f'LivePortrait のデータをダウンロードできませんでした（{err}）。少し待ってからもう一度実行してください')
 
 
+def _fetch_lp():
+    """LivePortrait のプログラムを取ってくる。見本の動画などは除いて、使う所だけ（約39MB → 1MB以下）にする"""
+    import shutil
+    if os.path.isdir(f'{LP_SRC}/src'):
+        return
+    tmp = LP_SRC + '.part'                        # 途中で切れたものを、できあがりと間違えないように
+    shutil.rmtree(tmp, ignore_errors=True)
+    git = ['git', '-C', tmp]
+    _run(['git', 'init', '-q', tmp])
+    _run(git + ['remote', 'add', 'origin', LP_URL])
+    _run(git + ['config', 'core.sparseCheckout', 'true'])
+    os.makedirs(f'{tmp}/.git/info', exist_ok=True)
+    with open(f'{tmp}/.git/info/sparse-checkout', 'w') as f:
+        f.write('/src/*\n!/src/utils/dependencies/XPose/*\n')
+    _run(git + ['fetch', '-q', '--depth', '1', '--filter=blob:none', 'origin', LP_COMMIT])
+    _run(git + ['checkout', '-q', 'FETCH_HEAD'])
+    shutil.rmtree(LP_SRC, ignore_errors=True)
+    os.replace(tmp, LP_SRC)
+
+
 def _load_lp(weights=None, cpu=False):
     """LivePortrait を準備する。顔を見つける部分は1枚に1回だけなので、GPUとの相性で止まらないようCPUで動かす"""
     global _lp
     if _lp is not None:
         return _lp
     print('顔を動かすAI（LivePortrait）を準備中…')
-    if not os.path.isdir(f'{LP_SRC}/src'):
-        _run(['git', 'clone', '-q', LP_URL, LP_SRC])
-        _run(['git', '-C', LP_SRC, 'checkout', '-q', LP_COMMIT])
+    _fetch_lp()
     if LP_SRC not in sys.path:
         sys.path.insert(0, LP_SRC)
     import cv2
