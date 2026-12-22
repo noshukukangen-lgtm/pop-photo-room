@@ -53,25 +53,64 @@ A.onUserScale = m => {
 };
 
 // ---------- 動画要素を作る ----------
-function makeVideo(blob){
+// 使い終わった動画を手放す。止めるだけだと、裏で開いたまま Quest の「同時に開ける動画の枠」を使い続ける
+function freeVideo(v){
+  if (!v) return;
+  try { v.pause(); URL.revokeObjectURL(v.src); v.removeAttribute('src'); v.load(); } catch (e) {}
+}
+// 今、開いている動画の数（部屋に出ているもの＋VR180）
+const isOpen = m => !!(m.userData.video && !m.userData.video.resting);
+const openCount = () => photos.filter(isOpen).length + (vr ? 1 : 0);
+
+function openVideo(blob){
   return new Promise((resolve, reject) => {
     const v = document.createElement('video');
     v.muted = true; v.loop = true; v.playsInline = true; v.preload = 'auto';
-    v.src = URL.createObjectURL(blob);
+    let done = false;
+    const fail = why => {
+      if (done) return;
+      done = true; clearTimeout(timer);
+      freeVideo(v);                     // 失敗した動画も必ず手放す（残すと、次の動画まで開けなくなる）
+      reject(new Error(why));
+    };
     // 30秒たっても再生の準備ができなければ、あきらめて理由を出す（大きすぎる・形式に未対応のとき、何も起きないことがある）
-    const timer = setTimeout(() => reject(new Error(
-      '30秒待っても動画を開けませんでした。このブラウザには大きすぎるか、形式（HEVC）に対応していない可能性があります。' +
-      'Colabで画質を「軽め（H.264）」にして作り直してください')), 30000);
+    const timer = setTimeout(() => fail('30秒待っても開かない'), 30000);
     v.addEventListener('loadeddata', () => {
-      clearTimeout(timer);
+      if (done) return;
+      done = true; clearTimeout(timer);
       // 顔を見つける処理などが大きさを読めるように、元の大きさを設定しておく
       v.width = v.videoWidth; v.height = v.videoHeight;
       resolve(v);
     }, { once: true });
-    v.addEventListener('error', () => clearTimeout(timer), { once: true });
-    v.addEventListener('error', () => reject(new Error(
-      '動画を読み込めませんでした（形式が未対応の可能性。VR180なら、Colabで画質を「軽め（H.264）」にして作り直してみてください）')), { once: true });
+    v.addEventListener('error', () => fail(v.error ? `番号${v.error.code} ${v.error.message || ''}`.trim() : '理由は不明'), { once: true });
+    v.src = URL.createObjectURL(blob);
   });
+}
+
+// 動画を開く。だめなら、部屋の動画をいったん止めて枠を空け、もう一度だけ試す。それでもだめなら理由を分けて伝える
+async function makeVideo(blob){
+  const mb = (blob.size / 1048576).toFixed(0);
+  if (A.vidMakeRoom) A.vidMakeRoom();      // 先に、遠くの動画を休ませて枠を空ける（vidpool.js）
+  try {
+    if (!blob.size) throw 0;
+    await blob.slice(0, 16).arrayBuffer();
+  } catch (e) {
+    throw new Error('ファイルの中身を読めませんでした。ダウンロードが途中か、選んだあとでファイルが動いたようです。ダウンロードし直して、もう一度選んでください');
+  }
+  try { return await openVideo(blob); } catch (e1) {
+    A.note(`動画を開けませんでした（${e1.message}・${mb}MB・部屋の動画 ${openCount()} 本）。もう一度試します`);
+    const paused = photos.filter(isOpen).map(m => m.userData.video).concat(vr ? [vr.v] : []).filter(v => !v.paused);
+    paused.forEach(v => v.pause());
+    await new Promise(r => setTimeout(r, 1500));
+    try { return await openVideo(blob); } catch (e2) {
+      const n = openCount();
+      A.note(`2回目もだめでした（${e2.message}）`);
+      throw new Error((n
+        ? `動画を開けませんでした。部屋にもう ${n} 本の動画が出ているので、Quest が同時に開ける数を超えたのかもしれません。何本かしまってから、もう一度出してください`
+        : '動画を開けませんでした。ブラウザを閉じて開き直しても同じなら、この動画が大きすぎるか、形式に対応していません。Colabで画質を「軽め」にして作り直してください')
+        + `（${e2.message}・${mb}MB）`);
+    } finally { paused.forEach(v => v.play().catch(() => {})); }
+  }
 }
 
 const soundMeshes = new Set();
@@ -271,20 +310,76 @@ A.buildPhotoMesh = d => {
 };
 
 // 保存してあった写真に動画があれば、動画に差し替える
-async function attachSaved(m, pid){
-  if (m.userData.video || m.userData.vidLoading) return;
-  m.userData.vidLoading = true;
-  try {
-    const libId = readMap()[pid] || pid;
-    const rec = await vGet(libId);
-    if (!rec || !photos.includes(m) || m.userData.video) return;
-    const v = await makeVideo(rec.video);
-    m.userData.libId = libId;
-    if (rec.dv) use3D(m, v); else useVideo(m, v);
-  } catch (e) {} finally { m.userData.vidLoading = false; }
+//   まとめて開くと Quest が開ききれずに止まるので、ここでは印をつけるだけ。近いものから順に vidpool.js が開く
+function attachSaved(m, pid){
+  if (!m.userData.video) m.userData.vidPid = pid;
+}
+// 印のついた写真の動画を開く。動画のない普通の写真なら false
+async function openSaved(m){
+  const u = m.userData, pid = u.vidPid;
+  const libId = readMap()[pid] || pid;
+  const rec = await vGet(libId);
+  if (!rec){ u.vidPid = null; return false; }
+  const v = await makeVideo(rec.video);
+  if (!photos.includes(m) || u.video){ freeVideo(v); return false; }     // 開いている間に写真が片付けられた
+  u.libId = libId;
+  u.vidPid = null;
+  if (rec.dv) use3D(m, v); else useVideo(m, v);
+  return true;
 }
 // この部品より先に復元が済んだ写真（ページを開いてすぐ復元が始まるため）も、動画に差し替える
 photos.forEach(m => { if (m.userData.id) attachSaved(m, m.userData.id); });
+
+// 動画を休ませる：今のコマを絵にして貼り、動画そのものは手放す
+function restVideo(m){
+  const u = m.userData, v = u.video;
+  if (!isOpen(m) || !u.libId || v.readyState < 2 || !v.videoWidth) return false;
+  const k = Math.min(1, 2880 / Math.max(v.videoWidth, v.videoHeight));
+  const c = document.createElement('canvas');
+  c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
+  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+  const still = new THREE.CanvasTexture(c);
+  still.colorSpace = THREE.SRGBColorSpace;
+  still.generateMipmaps = false;
+  still.minFilter = still.magFilter = THREE.LinearFilter;
+  swapTex(m, still);
+  // ほかの部品からは、止まっている動画に見えるようにしておく。「再生」と言われたら、起こす順番を先にする
+  u.video = { resting: true, paused: true, at: v.currentTime, src: '', duration: v.duration, muted: true,
+              pause(){}, load(){}, removeAttribute(){}, play(){ u.wakeSoon = true; return Promise.resolve(); } };
+  freeVideo(v);
+  return true;
+}
+function swapTex(m, tex){
+  const old = m.material.uniforms.map.value;
+  for (const mat of [m.material, m.userData.back.material]) mat.uniforms.map.value = tex;
+  if (old && old !== tex) old.dispose();
+}
+// 休んでいる動画を、続きから動かす
+async function wakeVideo(m){
+  const u = m.userData, rest = u.video;
+  const rec = await vGet(u.libId);
+  if (!rec) return false;
+  const v = await makeVideo(rec.video);
+  if (rest.at > 0.05){
+    await new Promise(r => {
+      const t = setTimeout(r, 2000);
+      v.addEventListener('seeked', () => { clearTimeout(t); r(); }, { once: true });
+      v.currentTime = rest.at;
+    });
+  }
+  if (!photos.includes(m) || u.video !== rest){ freeVideo(v); return false; }
+  const vt = new THREE.VideoTexture(v);
+  vt.colorSpace = THREE.SRGBColorSpace;
+  vt.minFilter = vt.magFilter = THREE.LinearFilter;
+  vt.generateMipmaps = false;
+  swapTex(m, vt);
+  u.video = v;
+  if (!u.userPaused){
+    if (u.sound && renderer.xr.isPresenting) playWithSound(v); else v.play().catch(() => {});
+  }
+  return true;
+}
+A.vidParts = { isOpen, restVideo, wakeVideo, openSaved, vr180: () => vr && vr.v };
 
 // ---------- 動画ライブラリ ----------
 // 小さな見本の絵（ライブラリのパネルに出す）。sw×sh の範囲を切り取る
@@ -335,7 +430,7 @@ A.videoLib = {
       await firstFrame(v);
       rec.thumb = await makeThumb(v, ...thumbRect(v, kindOf(rec), rec.packed));
       await vPut(rec);
-    } finally { v.pause(); URL.revokeObjectURL(v.src); v.removeAttribute('src'); v.load(); }
+    } finally { freeVideo(v); }
     return rec.thumb;
   },
   // 部屋に出す（VRの中なら自分の正面に）
@@ -397,8 +492,7 @@ function clearVR180(){
   A.scene.remove(vr.group);
   vr.group.children.forEach(m => { m.geometry.dispose(); m.material.dispose(); });
   vr.tex.dispose();
-  vr.v.pause();
-  URL.revokeObjectURL(vr.v.src);
+  freeVideo(vr.v);
   vr = null;
 }
 A.clearVR180 = clearVR180;

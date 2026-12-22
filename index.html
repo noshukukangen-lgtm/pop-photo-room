@@ -147,7 +147,7 @@ try {
   if (/^[\w.-]{1,40}$/.test(t)) V = t;
 } catch (e) {}
 document.getElementById('ver').textContent = '版 ' + V;
-for (const f of ['core', 'ai', 'photo', 'load', 'planes', 'xr', 'storage', 'face', 'follow', 'video', 'library', 'idle', 'splat', 'vidcolor', 'handcut', 'occlude', 'trash', 'rooms', 'backup', 'hires', 'lod', 'poke', 'beckon', 'wave', 'photolib', 'vrseek']){
+for (const f of ['core', 'ai', 'photo', 'load', 'planes', 'xr', 'storage', 'face', 'follow', 'video', 'library', 'idle', 'splat', 'vidcolor', 'handcut', 'occlude', 'trash', 'rooms', 'backup', 'hires', 'lod', 'poke', 'beckon', 'wave', 'photolib', 'vrseek', 'vidpool']){
   await import(`./js/${f}.js?v=${V}`);
 }
 window.appStarted = true;
