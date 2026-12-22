@@ -438,9 +438,15 @@ class Shaper:
         d = np.clip((d - self.lo) / max(1e-6, self.hi - self.lo), 0, 1).astype(np.float32)
         wm = (alpha > 127).astype(np.float32)
         s = self.s
+        h, w = d.shape
         num, den = cv2.GaussianBlur(d * wm, (0, 0), s), cv2.GaussianBlur(wm, (0, 0), s)
         inside = np.where(den > 1e-3, num / np.maximum(den, 1e-3), cv2.GaussianBlur(d, (0, 0), s))
-        num2, den2 = cv2.GaussianBlur(d * wm, (0, 0), s * 8), cv2.GaussianBlur(wm, (0, 0), s * 8)
+        # とても広いぼかしは、1/8の大きさで計算して戻す（4Kのままだと1コマに何秒もかかる。見た目は同じ）
+        sm = (max(1, w // 8), max(1, h // 8))
+        def wide(x):
+            x = cv2.GaussianBlur(cv2.resize(x, sm, interpolation=cv2.INTER_AREA), (0, 0), s)
+            return cv2.resize(x, (w, h), interpolation=cv2.INTER_LINEAR)
+        num2, den2 = wide(d * wm), wide(wm)
         outside = np.where(den2 > 1e-3, num2 / np.maximum(den2, 1e-3), inside)
         return np.where(wm > 0, inside, outside), _bulge(wm)
 
