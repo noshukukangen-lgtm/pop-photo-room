@@ -23,6 +23,7 @@ LP_URL = 'https://github.com/KlingTeam/LivePortrait'
 LP_COMMIT = '9b294b3d0536135442ea73cb01e6cb3ca7029dd3'   # 動きを確かめた版に固定する
 RAW = 'https://raw.githubusercontent.com/noshukukangen-lgtm/pop-photo-room/main/colab/'
 
+VERSION = '2026-12-22 第2版（服のへこみ・ちらつきを直した版）'      # 直したら書き換える。実行すると最初に出る
 FPS = 30
 SECONDS = 5
 LONG = 3840              # 動画の長い辺の上限（depth3d の上限と同じ）
@@ -473,6 +474,7 @@ def start(seconds=5, head=True, size='h', quality='orig'):
     SECONDS, HEAD = int(seconds), 1.0 if head else 0.0
     os.makedirs(IN_DIR, exist_ok=True)
     os.makedirs(OUT_DIR, exist_ok=True)
+    print(f'■ 生きている立体動画：{VERSION}')
     from google.colab import files
     print('写真を選んでください（何枚でもOK）。このあとは最後まで自動です')
     paths = []
