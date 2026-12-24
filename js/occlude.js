@@ -189,11 +189,11 @@ function patch(mat){
 }
 
 // ---------- VRに入ったとき：距離の測定が使えるかを調べ、three.js には見せないようにする ----------
-let depthOn = false, told = {}, ownBinding = null, checkErr = 0;
+let depthOn = false, told = {}, ownBinding = null, checkErr = 0, tries = 0, lostAt = 0;
 const prepped = new WeakSet();
 function tellOnce(key, msg){ if (!told[key]){ told[key] = true; A.note(msg); } }
 renderer.xr.addEventListener('sessionstart', () => {
-  told = {}; ownBinding = null; checkErr = 0;
+  told = {}; ownBinding = null; checkErr = 0; tries = 0; lostAt = 0;
   mesh.material = matF;
   const session = renderer.xr.getSession();
   const feats = session && session.enabledFeatures ? [...session.enabledFeatures] : null;
@@ -248,13 +248,19 @@ function depthVP(info, out){
 
 function update(){
   lowerBodyHole();
-  // 1つ前のフレームで読み方が合わなかった（整数の画像だった）ら、整数用の読み方に切り替える
+  // 1つ前のフレームでエラーが出たら、読み方（ふつう／整数）が合っていないのかもしれないので、もう片方を試す。
+  //   エラーは動画など別の部品が出したものかもしれない。両方で出たら読み方のせいではないので、少し待って確かめ直し、
+  //   それでも決まらなければ、Quest でふだん使われる「ふつう」の読み方にする
+  //   （前は1回のエラーで整数用に決めてしまい、VRを出るまで隠れなくなることがあった）
   if (checkErr === 1){
-    checkErr = 2;
-    const e = gl.getError();
-    if (e === gl.INVALID_OPERATION && mesh.material === matF){
-      mesh.material = matU;
-      A.note('距離の画像は整数の形式でした。読み方を切り替えます（なめらかは使えないので、くっきりで隠します）');
+    const bad = gl.getError() === gl.INVALID_OPERATION;
+    if (!bad){
+      checkErr = 2;
+      if (mesh.material === matU) A.note('距離の画像は整数の形式でした（なめらかは使えないので、くっきりで隠します）');
+    } else {
+      mesh.material = mesh.material === matF ? matU : matF;
+      checkErr = ++tries >= 12 ? 2 : 0;
+      if (checkErr === 2){ mesh.material = matF; A.note('距離の画像の形式を確かめきれなかったので、ふつうの読み方で隠します'); }
     }
   }
   mesh.visible = false;
@@ -288,7 +294,15 @@ function update(){
     info = binding.getDepthInformation(pose.views[0]);
     if (pose.views[1]) info1 = binding.getDepthInformation(pose.views[1]);
   } catch (e) { tellOnce('err', '距離の画像を受け取れません：' + (e.message || e)); return; }
-  if (!info || !info.texture || info.isValid === false){ tellOnce('wait', '距離の画像を待っています…'); return; }
+  if (!info || !info.texture || info.isValid === false){
+    tellOnce('wait', '距離の画像を待っています…');
+    const now = performance.now();
+    if (!lostAt) lostAt = now;
+    else if (now - lostAt > 5000) tellOnce('lost', '現実の物で隠す：Quest から距離の画像が5秒以上届いていません（VRに入り直すと直ることがあります）');
+    return;
+  }
+  if (lostAt && told.lost){ told.lost = false; A.note('距離の画像がまた届くようになりました'); }
+  lostAt = 0;
   tellOnce('info', `距離の画像：種類 ${info.textureType || '-'}・${info.width || '?'}×${info.height || '?'}` +
                    `・近 ${info.depthNear}・遠 ${info.depthFar}・換算 ${info.rawValueToMeters}` +
                    `・距離カメラの向き ${info.projectionMatrix && info.transform ? 'あり' : 'なし'}`);
