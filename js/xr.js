@@ -28,7 +28,7 @@ const PAGES = [
   { name:'写真', keys:['hires', 'lod', 'depth', 'relief', 'smooth', 'inflate', 'faceFit', 'tear', 'thresh', 'depthCut', 'back'] },
   { name:'動画・動き', keys:['vidBright', 'vidGamma', 'vidSat', 'follow', 'idle', 'parade', 'paradePause', 'walkSpd', 'stopSec', 'bobSpd', 'bobAmp'] },
   { name:'再生', pre:[{ type:'waveAll' }], keys:['waveMax', 'waveNear', 'waveFar', 'waveSec', 'bobSpd', 'bobAmp'] },
-  { name:'手・表示', keys:['handCut', 'handHole', 'handWide', 'handLen', 'bodyHole', 'fade', 'snap', 'poke', 'beckon', 'beckonDist'] },
+  { name:'手・表示', keys:['handCut', 'handHole', 'handWide', 'handLen', 'bodyHole', 'fade', 'snap', 'poke', 'beckon', 'beckonDist', 'palmHand'] },
 ];
 // どのページにも入っていない項目（あとで増えたもの）は、最後のページに入れる
 {
@@ -760,7 +760,8 @@ function updateHands(){
 }
 
 // ===== 素手でメニューを出す・光線を切り替える =====
-//   左手（なければ右手）の手のひらを顔に向けると、手のひらの上に「歯車」と「光線」の2つのボタンが出る。
+//   左手の手のひらを顔に向けると、手のひらの上に「歯車」と「光線」の2つのボタンが出る。
+//   （右手には出さない。「手・表示」の「手のひらのボタン」を「両手」にすると、右手にも出る）
 //   もう片方の手の人差し指で触ると、歯車：調整パネルを開く／閉じる、光線：光線の ON・OFF
 //   歯車を触ったまま 1.5秒 長押しすると、VRを出る（0.4秒たつと歯車のまわりに赤い輪が出て、一周したら出る）
 //   コントローラーでは、スティックの押し込みを 1.5秒 長押しすると VRを出る
@@ -882,6 +883,7 @@ function updateHandMenu(){
   const order = [...hands].sort((a, b) => (b.userData.side === 'left') - (a.userData.side === 'left'));
   camera.getWorldPosition(tmpP);
   for (const h of order){
+    if (h.userData.side === 'right' && settings.palmHand !== 'both') continue;
     const w = joint(h, 'wrist'), ix = joint(h, 'index-finger-metacarpal'),
           pk = joint(h, 'pinky-finger-metacarpal'), mid = joint(h, 'middle-finger-phalanx-proximal');
     if (!w || !ix || !pk || !mid) continue;

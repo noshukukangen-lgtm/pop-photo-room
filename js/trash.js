@@ -65,7 +65,7 @@ function update(){
     if (n.dot(toEye) < 0.55) continue;                 // 手のひらが顔を向いていない
     // もう片方の手で何かをつかんでいるときだけ出す
     const j = 1 - k, held = ctrls[j].userData.held;
-    if (!held) return;
+    if (!held) continue;                               // つまんでいる手のひらが顔を向いていても、反対の手を見る
     // 歯車の位置から、小指側に並べる（光線ボタンの反対側）
     s.subVectors(ix, pk);
     s.addScaledVector(n, -s.dot(n));
