@@ -28,8 +28,8 @@ function rank(m){
   const u = m.userData;
   if (m.parent !== A.scene) return -20;
   m.getWorldPosition(p).sub(cPos);
-  const d = p.length(), side = d > 0.3 && p.dot(cDir) / d < 0.5;       // 正面から60°より外
-  return d + (side ? 3 : 0) + (u.userPaused ? 6 : 0) - (isOpen(m) ? 0.5 : 0) - (u.wakeSoon ? 15 : 0);
+  const d = p.length(), back = d > 0.3 && p.dot(cDir) / d < 0;       // 後ろにある
+  return d + (back ? 1.5 : 0) + (u.userPaused ? 6 : 0) - (isOpen(m) ? 1.0 : 0) - (u.wakeSoon ? 15 : 0);
 }
 function plan(){
   A.camera.getWorldPosition(cPos);
@@ -87,7 +87,13 @@ async function tick(){
   try {
     watch();
     const { list, run } = plan();
-    for (const m of list) if (!run.has(m) && canRest(m) && performance.now() - lastSwap > 1500){ restVideo(m); lastSwap = performance.now(); break; }
+    // 入れ替えると一瞬カクッとするので、首を振っただけでは入れ替えない：外れた状態が3秒続き、前の入れ替えから6秒たってから。
+    //   手を上げている間（手招き・押す・つまむの途中かもしれない）も待つ
+    const t = performance.now();
+    for (const m of list) if (run.has(m) || !isOpen(m)) m.userData.vidOut = 0; else m.userData.vidOut = m.userData.vidOut || t;
+    const wantNow = list.some(m => m.userData.wakeSoon);
+    if (A.handUp && renderer.xr.isPresenting && !wantNow && t - lastSwap < 20000) return;
+    for (const m of list) if (!run.has(m) && canRest(m) && (wantNow || (t - m.userData.vidOut > 3000 && t - lastSwap > 6000))){ restVideo(m); lastSwap = t; break; }
     // 開くのは1本ずつ
     const next = list.find(m => run.has(m) && !isOpen(m));
     const openNow = photos.filter(isOpen);

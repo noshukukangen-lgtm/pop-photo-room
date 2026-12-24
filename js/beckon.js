@@ -14,14 +14,17 @@ const A = window.APP;
 const { photos, scene, camera, renderer } = A;
 
 const gap = () => A.settings.beckonDist || 0.30;   // 目から写真のいちばん手前までの距離（調整パネル「手招きで来る距離」）
-const OPEN = 40, CLOSE = 65;   // 指の曲がり（度）：これより小さいと「伸ばした」、大きいと「曲げた」
-const WINDOW = 1.6;            // この時間の中で2回曲げたら手招き
+// 指の曲がりは、決まった角度ではなく「直前からどれだけ曲げたか・伸ばしたか」で数える（小さめの手招きや、伸ばしきらない手招きも拾う）
+const CURL_UP = 24, CURL_MIN = 52;     // 24°以上曲げて、52°を超えたら「曲げた」（つまむだけなら 3本の平均はここまで曲がらない）
+const CURL_DOWN = 18, OPEN_MAX = 72;   // 18°以上伸ばして、72°を下回ったら「伸ばした」
+const WINDOW = 2.0;            // この時間の中で2回曲げたら手招き
+const LOST = 0.35;             // 手を見失っても、この時間までは数えたのを忘れない（一瞬の見失いで最初からにならないように）
 const ANGLE = 20 * Math.PI / 180;
 
 const on = () => (A.settings.beckon || 'on') === 'on';
 
 let now = 0;
-const hs = [0, 1].map(() => ({ curled: false, closes: [], cool: 0 }));
+const hs = [0, 1].map(() => ({ curled: false, closes: [], cool: 0, ext: null, seen: -9 }));
 const flights = new Map();     // 写真 → { p0, q0, p1, q1, t, dur }
 
 const eye = new THREE.Vector3(), fwd = new THREE.Vector3(), tmp = new THREE.Vector3(), c = new THREE.Vector3();
@@ -167,17 +170,29 @@ A.frameHooks.push(dt => {
   if (!dt || dt > 0.1) dt = 1 / 72;
   now += dt;
   fly(dt);
+  A.handUp = false;
   if (!renderer.xr.isPresenting || !on() || !A.handJoint) return;
+  A.handUp = handRaised(0) || handRaised(1) || flights.size > 0;     // 手を上げている間は、動画の入れ替えを待たせる（vidpool.js）
   for (let i = 0; i < 2; i++){
     const st = hs[i];
     const cu = curlOf(i);
-    if (cu === null || !handRaised(i)){ st.closes.length = 0; st.curled = false; continue; }
-    if (!st.curled && cu > CLOSE){ st.curled = true; st.closes.push(now); }
-    else if (st.curled && cu < OPEN) st.curled = false;
+    const holding = !!(A.heldBy && A.heldBy(i));       // 写真をつまんでいる手は数えない
+    if (holding || cu === null || !handRaised(i)){
+      if (holding || now - st.seen > LOST){ st.closes.length = 0; st.curled = false; st.ext = null; }
+      continue;
+    }
+    st.seen = now;
+    if (st.ext === null) st.ext = cu;
+    if (!st.curled){
+      st.ext = Math.min(st.ext, cu);                    // いちばん伸びたところ
+      if (cu > st.ext + CURL_UP && cu > CURL_MIN){ st.curled = true; st.ext = cu; st.closes.push(now); }
+    } else {
+      st.ext = Math.max(st.ext, cu);                    // いちばん曲がったところ
+      if (cu < st.ext - CURL_DOWN && cu < OPEN_MAX){ st.curled = false; st.ext = cu; }
+    }
     while (st.closes.length && now - st.closes[0] > WINDOW) st.closes.shift();
     if (st.closes.length >= 2 && !st.curled && now > st.cool){
-      st.closes.length = 0;
-      st.cool = now + 1.0;
+      for (const s of hs){ s.closes.length = 0; s.cool = now + 1.0; }     // 両手で招いても、呼ぶのは1枚だけ
       const m = lookedPhoto(i);
       if (m){ call(m); A.note && A.note('手招き：写真を呼びました'); }
       else A.note && A.note('呼びたい写真の方を向いてから手招きしてください');

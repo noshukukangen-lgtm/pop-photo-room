@@ -334,7 +334,7 @@ photos.forEach(m => { if (m.userData.id) attachSaved(m, m.userData.id); });
 function restVideo(m){
   const u = m.userData, v = u.video;
   if (!isOpen(m) || !u.libId || v.readyState < 2 || !v.videoWidth) return false;
-  const k = Math.min(1, 2880 / Math.max(v.videoWidth, v.videoHeight));
+  const k = Math.min(1, 2048 / Math.max(v.videoWidth, v.videoHeight));
   const c = document.createElement('canvas');
   c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
   c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
