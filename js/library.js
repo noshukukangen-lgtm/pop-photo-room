@@ -1,6 +1,8 @@
 // library.js — VRの中の「動画ライブラリ」パネル
 //   これまでに読み込んだ動画が並ぶ。押すと自分の正面に出る／もう一度押すとしまう（ライブラリには残る）
 //   右上の × を2回押すと、ライブラリからも消す。「ファイルから追加」で、VRの中から新しい動画を選べる
+//   動画は「登録した日」ごとのフォルダに分かれる（写真ライブラリと同じ使い方）。下のフォルダのボタンで日を選ぶと、その日の動画だけが並ぶ
+//     新しい日が上、その日の中は登録した順。前から入っていた動画も、登録したときの日時でその日のフォルダに入る
 import * as THREE from 'three';
 
 const A = window.APP;
@@ -21,11 +23,13 @@ mesh.visible = false;
 scene.add(mesh);
 
 // queue：選んだけれどまだ読み込んでいない動画（選んだ順）。busy：いま読み込んでいる動画
+// all：ライブラリの全部の動画。folders：[すべて, 新しい日 … 古い日, 日付不明]。items：いま一覧に並べている動画
+let all = [], folders = [], mode = 'videos';
 let items = [], placed = new Set(), busy = null, queue = [], msg = '', armDel = { id: null, t: 0 };
 const bitmaps = new Map();
 const panelObj = { mesh, hoverIds: [null, null], dragTop: HEAD / PH, ph: PH };   // dragTop：上から何割までをつかむと移動できるか
 let drawPending = false;
-const sc = A.makeScroller({ top: HEAD, viewH: VIEW_H, rowH: ROW_H, cols: COLS, count: () => items.length,
+const sc = A.makeScroller({ top: HEAD, viewH: VIEW_H, rowH: ROW_H, cols: COLS, count: () => mode === 'folders' ? folders.length : items.length,
   onChange: () => { drawPending = true; } });
 A.frameHooks.push(() => { if (drawPending && mesh.visible){ drawPending = false; draw(); } });   // スクロール中は1フレームに1回だけ描く
 
@@ -39,11 +43,85 @@ const shortName = n => {
   return n.length > 13 ? n.slice(0, 12) + '…' : (n || '（名前なし）');
 };
 
+
+// ---------- 登録した日ごとのフォルダ ----------
+const pad2 = n => String(n).padStart(2, '0');
+// 登録した日時。残っていなければ、id（v＋登録した時刻）から読む。どちらもなければ「日付不明」（動画を消したり動かしたりはしない）
+function timeOf(it){
+  if (it.time > 1.5e12) return it.time;
+  const m = /^v(\d{13})_/.exec(it.id || '');
+  return m ? Number(m[1]) : 0;
+}
+function dayKey(t){
+  if (!t) return 'unknown';
+  const d = new Date(t);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+function dayLabel(key){
+  if (key === 'all') return 'すべての動画';
+  if (key === 'unknown') return '日付不明';
+  const [y, mo, d] = key.split('-').map(Number);
+  return `${mo}月${d}日（${'日月火水木金土'[new Date(y, mo - 1, d).getDay()]}）`;
+}
+const yearOf = key => /^\d{4}-/.test(key) && Number(key.slice(0, 4)) !== new Date().getFullYear() ? key.slice(0, 4) + '年・' : '';
+const FOLDER_KEY = 'popVideoLibFolder';
+let folder = (() => { try { return localStorage.getItem(FOLDER_KEY) || 'all'; } catch (e) { return 'all'; } })();
+function setFolder(key){
+  folder = key;
+  try { localStorage.setItem(FOLDER_KEY, key); } catch (e) {}
+}
+const curFolder = () => folders.find(f => f.key === folder) || null;
+// 一覧を作り直す（フォルダ分け・並べる順）
+function rebuild(){
+  const days = new Map();
+  for (const it of [...all].sort((a, b) => timeOf(a) - timeOf(b))){
+    const k = dayKey(timeOf(it));
+    if (!days.has(k)) days.set(k, []);
+    days.get(k).push(it);
+  }
+  const keys = [...days.keys()].filter(k => k !== 'unknown').sort().reverse();
+  if (days.has('unknown')) keys.push('unknown');
+  const list = keys.map(k => ({ key: k, items: days.get(k) }));
+  folders = [{ key: 'all', items: list.flatMap(f => f.items) }, ...list];
+  if (!curFolder()){                                     // 選んでいた日の動画が全部なくなったとき
+    if (mesh.visible && mode === 'videos') msg = `${dayLabel(folder)}の動画がなくなったので、すべての動画を出しています`;
+    setFolder('all');
+  }
+  items = curFolder().items;
+}
+function openFolders(){
+  mode = 'folders'; msg = ''; sc.stop();
+  const k = Math.max(0, folders.findIndex(f => f.key === folder));    // 今のフォルダが見える位置から始める
+  sc.y = 0; sc.set(Math.floor(k / COLS) * ROW_H);
+  draw();
+}
+function showVideos(key){
+  if (key) setFolder(key);
+  mode = 'videos'; msg = ''; items = curFolder().items; sc.stop(); sc.y = 0;
+  draw();
+}
+// 文字が幅に収まるまで小さくする
+function fitFont(g, text, maxW, size, bold = false){
+  for (let s = size;; s -= 2){
+    g.font = `${bold ? 'bold ' : ''}${s}px sans-serif`;
+    if (g.measureText(text).width <= maxW || s <= 16) return;
+  }
+}
+function folderIcon(g, x, y, w, h, color){
+  g.fillStyle = color;
+  rr(g, x, y, w * 0.45, h * 0.3, 4); g.fill();
+  rr(g, x, y + h * 0.18, w, h * 0.82, 5); g.fill();
+}
+
 function buttons(){
   const list = [];
   sc.set(sc.y);                                       // 動画が減ったときに、行き過ぎを戻す
   const r0 = Math.max(0, Math.floor(sc.y / ROW_H)), r1 = Math.floor((sc.y + VIEW_H) / ROW_H);
-  items.slice(r0 * COLS, (r1 + 1) * COLS).forEach((it, j) => {
+  if (mode === 'folders') folders.slice(r0 * COLS, (r1 + 1) * COLS).forEach((f, j) => {
+    const k = r0 * COLS + j, x0 = 24 + (k % COLS) * (TW + GAP), y0 = HEAD + Math.floor(k / COLS) * ROW_H - sc.y;
+    list.push({ id: 'fold-' + f.key, x0, x1: x0 + TW, y0, y1: y0 + TH, fold: true, grid: true, f, act: () => showVideos(f.key) });
+  });
+  else items.slice(r0 * COLS, (r1 + 1) * COLS).forEach((it, j) => {
     const k = r0 * COLS + j;
     const x0 = 24 + (k % COLS) * (TW + GAP), y0 = HEAD + Math.floor(k / COLS) * ROW_H - sc.y;
     // × は先に（タイルより優先）
@@ -59,10 +137,13 @@ function buttons(){
   });
   const fy0 = FOOT_Y + 8, fy1 = FOOT_Y + FOOT_H - 8;
   // ▲▼：1段ずつ動かす（つまんで上下に動かす・スティックでもスクロールできる）
-  list.push({ id: 'up', x0: 24, x1: 164, y0: fy0, y1: fy1, text: '▲', act: () => sc.by(-ROW_H) });
-  list.push({ id: 'down', x0: 178, x1: 318, y0: fy0, y1: fy1, text: '▼', act: () => sc.by(ROW_H) });
-  list.push({ id: 'file', x0: 332, x1: 716, y0: fy0, y1: fy1, text: 'ファイルから追加', act: addFromVR });
-  list.push({ id: 'close', x0: 730, x1: 1000, y0: fy0, y1: fy1, text: '閉じる', act: close });
+  list.push({ id: 'up', x0: 24, x1: 124, y0: fy0, y1: fy1, text: '▲', act: () => sc.by(-ROW_H) });
+  list.push({ id: 'down', x0: 134, x1: 234, y0: fy0, y1: fy1, text: '▼', act: () => sc.by(ROW_H) });
+  list.push(mode === 'folders'
+    ? { id: 'back', x0: 246, x1: 546, y0: fy0, y1: fy1, text: '動画に戻る', act: () => showVideos() }
+    : { id: 'folder', x0: 246, x1: 546, y0: fy0, y1: fy1, text: dayLabel(folder), icon: true, act: openFolders });
+  list.push({ id: 'file', x0: 558, x1: 858, y0: fy0, y1: fy1, text: 'ファイルから追加', act: addFromVR });
+  list.push({ id: 'close', x0: 870, x1: 1000, y0: fy0, y1: fy1, text: '閉じる', act: close });
   return list;
 }
 
@@ -71,6 +152,19 @@ function tileStatus(it, on){
   const q = queue.indexOf(it.id);
   if (q >= 0) return [`順番待ち（${q + 1}）`, '#fd6'];
   return on ? ['● 出ています', '#7cf'] : ['しまってあります', '#99a'];
+}
+
+// 見本の絵を枠に収めて描く
+function drawThumb(g, it, ax, ay, aw = TW - 20, ah = 200){
+  g.fillStyle = '#111'; rr(g, ax, ay, aw, ah, 12); g.fill();
+  const bm = it && bitmaps.get(it.id);
+  if (bm){
+    const k = Math.min(aw / bm.width, ah / bm.height), w = bm.width * k, h = bm.height * k;
+    g.drawImage(bm, ax + (aw - w) / 2, ay + (ah - h) / 2, w, h);
+  } else if (it){
+    g.fillStyle = '#667'; g.font = '26px sans-serif'; g.textAlign = 'center';
+    g.fillText('見本を作成中…', ax + aw / 2, ay + ah / 2);
+  }
 }
 
 function draw(){
@@ -82,11 +176,11 @@ function draw(){
   g.fillText('動画ライブラリ', 36, HEAD / 2 + 4);
   g.fillStyle = '#8ab'; g.font = '30px sans-serif'; g.textAlign = 'right';
   const waiting = queue.length + (busy ? 1 : 0);
-  g.fillText(waiting ? `${items.length} 本・読み込み待ち ${waiting}` : `${items.length} 本`, PW - 32, HEAD / 2 + 4);
+  g.fillText(mode === 'folders' ? `${folders.length - 1} フォルダ・${all.length} 本` : waiting ? `${items.length} 本・読み込み待ち ${waiting}` : `${items.length} 本`, PW - 32, HEAD / 2 + 4);
   const hov = panelObj.hoverIds || [];
   if (A.drawGrabber) A.drawGrabber(g, PW, HEAD, hov.includes('drag'));   // 上の帯をつかむと移動できる
   const bs = buttons();
-  if (!items.length){
+  if (!all.length){
     g.fillStyle = '#ccd'; g.font = '34px sans-serif'; g.textAlign = 'center';
     g.fillText('まだ動画がありません', PW / 2, HEAD + 220);
     g.font = '28px sans-serif';
@@ -95,6 +189,19 @@ function draw(){
   // 一覧は見える範囲だけに描く。タイルを先に描いて、その上に × を描く
   g.save();
   g.beginPath(); g.rect(0, HEAD, PW, VIEW_H); g.clip();
+  for (const b of bs.filter(b => b.fold)){
+    const f = b.f, out = f.items.filter(it => placed.has(it.id)).length;
+    g.fillStyle = f.key === folder ? '#1f4a7a' : '#2a3242';
+    rr(g, b.x0, b.y0, TW, TH, 20); g.fill();
+    drawThumb(g, f.key === 'all' ? folders[1] && folders[1].items[0] : f.items[0], b.x0 + 10, b.y0 + 10);
+    folderIcon(g, b.x0 + 20, b.y0 + 20, 48, 37, 'rgba(255,205,90,0.95)');
+    g.textAlign = 'left'; g.fillStyle = '#fff';
+    fitFont(g, dayLabel(f.key), TW - 28, 32, true);
+    g.fillText(dayLabel(f.key), b.x0 + 14, b.y0 + 236);
+    g.font = '26px sans-serif'; g.fillStyle = out ? '#7cf' : '#99a';
+    g.fillText(`${yearOf(f.key)}${f.items.length} 本` + (out ? `・出ている ${out}` : ''), b.x0 + 14, b.y0 + 274);
+    if (hov.includes(b.id)){ g.strokeStyle = '#fff'; g.lineWidth = 6; rr(g, b.x0, b.y0, TW, TH, 20); g.stroke(); }
+  }
   for (const b of [...bs.filter(b => b.tile), ...bs.filter(b => b.del)]){
     const hot = hov.includes(b.id);
     if (b.tile){
@@ -103,15 +210,7 @@ function draw(){
       g.fillStyle = waitingHere ? '#4a4226' : on ? '#1f4a7a' : '#2a3242';
       rr(g, b.x0, b.y0, TW, TH, 20); g.fill();
       // 見本の絵
-      const bm = bitmaps.get(it.id), ax = b.x0 + 10, ay = b.y0 + 10, aw = TW - 20, ah = 200;
-      g.fillStyle = '#111'; rr(g, ax, ay, aw, ah, 12); g.fill();
-      if (bm){
-        const k = Math.min(aw / bm.width, ah / bm.height), w = bm.width * k, h = bm.height * k;
-        g.drawImage(bm, ax + (aw - w) / 2, ay + (ah - h) / 2, w, h);
-      } else {
-        g.fillStyle = '#667'; g.font = '26px sans-serif'; g.textAlign = 'center';
-        g.fillText('見本を作成中…', ax + aw / 2, ay + ah / 2);
-      }
+      drawThumb(g, it, b.x0 + 10, b.y0 + 10);
       g.textAlign = 'left'; g.fillStyle = '#fff'; g.font = '30px sans-serif';
       g.fillText(shortName(it.name), b.x0 + 14, b.y0 + 236);
       g.font = 'bold 26px sans-serif';
@@ -136,15 +235,20 @@ function draw(){
   }
   for (const b of bs.filter(b => !b.grid)){
     const hot = hov.includes(b.id);
-    g.fillStyle = hot ? '#3d8bff' : '#2d3a4f';
+    g.fillStyle = hot ? '#3d8bff' : b.icon ? '#34466a' : '#2d3a4f';
     rr(g, b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, 18); g.fill();
     if (hot){ g.strokeStyle = '#fff'; g.lineWidth = 6; rr(g, b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, 18); g.stroke(); }
-    g.fillStyle = '#fff'; g.textAlign = 'center'; g.font = 'bold 34px sans-serif';
-    g.fillText(b.text, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2 + 2);
+    const cy = (b.y0 + b.y1) / 2, ic = b.icon ? 62 : 0;
+    if (b.icon) folderIcon(g, b.x0 + 18, cy - 17, 44, 34, '#ffcd5a');
+    g.fillStyle = '#fff'; g.textAlign = 'center';
+    fitFont(g, b.text, b.x1 - b.x0 - 22 - ic, 34, true);
+    g.fillText(b.text, (b.x0 + ic + b.x1) / 2, cy + 2);
   }
-  g.textAlign = 'center'; g.font = '26px sans-serif'; g.fillStyle = msg ? '#fc8' : '#89a';
-  g.fillText(msg || 'つまんで上下でスクロール・押すと正面に出す（続けて選べます）・× を2回で消す',
-             PW / 2, FOOT_Y + FOOT_H + 34);
+  g.textAlign = 'center'; g.fillStyle = msg ? '#fc8' : '#89a';
+  const hint = msg || (mode === 'folders' ? '登録した日ごとのフォルダです。押すとその日の動画だけが並びます'
+    : 'つまんで上下でスクロール・押すと正面に出す（続けて選べます）・× を2回で消す');
+  fitFont(g, hint, PW - 40, 26);
+  g.fillText(hint, PW / 2, FOOT_Y + FOOT_H + 34);
   tex.needsUpdate = true;
 }
 
@@ -180,10 +284,11 @@ async function runQueue(){
 
 let thumbing = false;
 async function refresh(){
-  try { items = await A.videoLib.list(); } catch (e) { items = []; msg = 'ライブラリを読めませんでした'; }
+  try { all = await A.videoLib.list(); } catch (e) { all = []; msg = 'ライブラリを読めませんでした'; }
   placed = A.videoLib.placed();
-  queue = queue.filter(id => items.some(it => it.id === id));
-  for (const it of items) if (it.thumb && !bitmaps.has(it.id)){
+  queue = queue.filter(id => all.some(it => it.id === id));
+  rebuild();
+  for (const it of all) if (it.thumb && !bitmaps.has(it.id)){
     try { bitmaps.set(it.id, await createImageBitmap(it.thumb)); } catch (e) {}
   }
   draw();
@@ -191,7 +296,7 @@ async function refresh(){
   if (thumbing) return;
   thumbing = true;
   try {
-    for (const it of items) if (!it.thumb && !bitmaps.has(it.id) && mesh.visible){
+    for (const it of folders[0].items) if (!it.thumb && !bitmaps.has(it.id) && mesh.visible){
       try {
         const b = await A.videoLib.makeThumbFor(it.id);
         if (b) bitmaps.set(it.id, await createImageBitmap(b));
@@ -216,7 +321,7 @@ A.uiPanels.push(panelObj);
 
 A.openLibrary = like => {
   if (!(A.placeMenu && A.placeMenu(mesh))) A.showPanelAt(mesh, like);
-  msg = '';
+  msg = ''; mode = 'videos'; sc.y = 0;
   refresh();
 };
 A.libraryChanged = () => { if (mesh.visible) refresh(); };
