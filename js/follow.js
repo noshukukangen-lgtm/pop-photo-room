@@ -25,7 +25,7 @@ function update(){
   for (const m of photos){
     const u = m.userData;
     if (m.parent !== A.scene){            // つかんでいる間は何もしない
-      u.baseQ = null; u.pinned = false; u.yawOff = 0;
+      u.baseQ = null; u.pinned = false; u.noTurn = false; u.yawOff = 0;
       continue;
     }
     if (u.inParade){ u.baseQ = null; u.yawOff = 0; continue; }   // 歩いている写真の向きは「写真が歩いてくる」が決める
@@ -36,7 +36,7 @@ function update(){
     }
     let target = 0;
     up.set(0, 1, 0).applyQuaternion(u.baseQ);
-    if (f > 0 && !u.pinned && up.y > 0.9){
+    if (f > 0 && !u.pinned && !u.noTurn && up.y > 0.9){
       fwd.set(0, 0, 1).applyQuaternion(u.baseQ);
       const baseYaw = Math.atan2(fwd.x, fwd.z);
       m.getWorldPosition(pos);

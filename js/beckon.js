@@ -4,7 +4,9 @@
 //     人差し指・中指・薬指の3本とも曲げたときだけ数える（人差し指だけ曲げる「つまむ」動きは手招きにならない）
 //   ・呼ぶ写真：顔を向けている方向、または目から手招きしている手の方向にある写真（線から 20° 以内）。すでに 50cm より近い写真は呼ばない
 //   ・寄ってくる場所：目の前。写真のいちばん手前の所が目から 30cm（調整パネルで 15cm〜1m に変えられる）になるように止まる
-//     人物の写真なら、いちばん大きい顔がちょうど目の高さ・正面に来る。写真はこっちを向いてまっすぐ立つ
+//     人物の写真なら、いちばん大きい顔がちょうど目の高さ・正面に来る
+//   ・角度：呼ぶ前に自分から見えていた角度のまま来る（傾き・左右の向き・あおむけ加減をリセットしない）。
+//     床や天井に寝かせた写真も、そのとき見えていた角度のまま目の前に来る（真横から見た線のようにならない）
 //   ・動き：最初はゆっくり動き出し、途中で速くなって、最後はふわっと減速して止まる（遠いほど少し長くかかる。最大1.6秒）
 //   ・壁や床に貼ってあった写真も、はがれて寄ってくる。寄ってくる途中でつまむと、その場で止まる
 //   調整パネル「手・表示」の「手招きで呼ぶ」で ON / OFF
@@ -122,8 +124,6 @@ function targetOf(m){
   fwd.y = 0;
   if (fwd.lengthSq() < 1e-4) fwd.set(0, 0, -1);
   fwd.normalize();
-  // こっちを向いて、まっすぐ立つ
-  const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(-fwd.x, -fwd.z));
   // 目の高さ・正面に合わせる点（写真の中）：いちばん大きい顔 → 人物の頭のあたり → 写真の真ん中
   const fp = new THREE.Vector3();
   const heads = u.heads && u.heads.length ? u.heads : null;
@@ -134,19 +134,36 @@ function targetOf(m){
   } else if (u.layout && u.layout.top !== undefined && u.layout.bottom !== undefined && u.layout.top - u.layout.bottom > 0.05){
     fp.set(u.layout.cx || 0, u.layout.top - 0.1 / s, 0);
   }
-  // 写真のいちばん手前（飛び出している所）が、目から決めた距離になるように
+  // 角度は、呼ぶ前に自分から見えていたまま：「写真のあった方向」から「正面」へ回した分だけ、写真も一緒に回す
+  const d0 = m.localToWorld(fp.clone()).sub(eye), flat = Math.hypot(d0.x, d0.z);
+  const turn = flat > 0.05 ? Math.atan2(-fwd.x, -fwd.z) - Math.atan2(-d0.x, -d0.z) : 0;
+  const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), turn).multiply(m.quaternion);
+  //   上下は、寝かせた写真（床・天井）だけ合わせる。立っている写真は、見下ろしていても傾けない
+  const lie = Math.min(1, Math.max(0, (Math.abs(nrm.set(0, 0, 1).applyQuaternion(m.quaternion).y) - 0.6) / 0.25));
+  if (lie > 0){
+    const right = new THREE.Vector3(-fwd.z, 0, fwd.x);                     // 自分から見て右
+    q.premultiply(new THREE.Quaternion().setFromAxisAngle(right, -Math.atan2(d0.y, flat) * lie));
+  }
+  // 写真のいちばん手前（飛び出している所・斜めなら手前の端）が、目から決めた距離になるように
   if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
-  const front = Math.max(0, m.geometry.boundingBox.max.z) * s;
+  const bb = m.geometry.boundingBox;
+  let front = 0;
+  for (let k = 0; k < 8; k++){
+    c.set(k & 1 ? bb.max.x : bb.min.x, k & 2 ? bb.max.y : bb.min.y, k & 4 ? bb.max.z : bb.min.z).sub(fp).multiplyScalar(s).applyQuaternion(q);
+    front = Math.max(front, -c.dot(fwd));
+  }
   const p = eye.clone().addScaledVector(fwd, gap() + front);
   p.sub(fp.multiplyScalar(s).applyQuaternion(q));
   return { p, q };
 }
 
+A.beckonTarget = targetOf;      // 確かめ用
 function call(m){
   A.waveDrop && A.waveDrop(m);
   const { p, q } = targetOf(m);
   const dist = m.position.distanceTo(p);
   flights.set(m, { p0: m.position.clone(), q0: m.quaternion.clone(), p1: p, q1: q, t: 0, dur: Math.min(1.6, 0.6 + dist * 0.2) });
+  if (m.userData.pinned) m.userData.noTurn = true;   // 貼ってあった写真は、はがれて来たあとも「こっちを向く」で角度を変えない（つかむと解除：follow.js）
   m.userData.pinned = false;     // 壁・床からはがす
   m.userData.beckon = true;      // 指で押して滑っている途中なら、そちらは止める（poke.js）
   A.autoArranged = false;
