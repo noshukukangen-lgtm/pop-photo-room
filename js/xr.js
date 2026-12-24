@@ -826,8 +826,6 @@ function drawPauseBtn(){
   pauseBtn.material.map.needsUpdate = true;
 }
 
-const gearState = { armed: true, holdStart: 0 };
-
 // VRを出る（長押し）
 const EXIT_HOLD = 1500, EXIT_SHOW = 400;   // 出るまでの長押しの時間・赤い輪が出始めるまでの時間（ミリ秒）
 function exitVR(){
@@ -873,90 +871,99 @@ function toggleMenus(){
   }
   else togglePanel();
 }
+// ボタンは左手用・右手用の2組（絵は共通）。「両手」のときは、両方の手のひらに同時に出せる
+const palmSets = {
+  left:  { gearBtn, laserBtn, pauseBtn, exitRing, gearState: { armed: true, holdStart: 0 } },
+  right: { gearBtn: gearBtn.clone(), laserBtn: laserBtn.clone(), pauseBtn: pauseBtn.clone(), exitRing: exitRing.clone(),
+           gearState: { armed: true, holdStart: 0 } },
+};
+for (const k of ['gearBtn', 'laserBtn', 'pauseBtn', 'exitRing']) scene.add(palmSets.right[k]);
+
 function updateHandMenu(){
-  gearBtn.visible = false;
-  laserBtn.visible = false;
-  pauseBtn.visible = false;
-  exitRing.visible = false;
+  for (const s of Object.values(palmSets))
+    s.gearBtn.visible = s.laserBtn.visible = s.pauseBtn.visible = s.exitRing.visible = false;
   if (!renderer.xr.isPresenting) return;
-  // ボタンを出す手：左手を優先
-  const order = [...hands].sort((a, b) => (b.userData.side === 'left') - (a.userData.side === 'left'));
   camera.getWorldPosition(tmpP);
-  for (const h of order){
-    if (h.userData.side === 'right' && settings.palmHand !== 'both') continue;
-    const w = joint(h, 'wrist'), ix = joint(h, 'index-finger-metacarpal'),
-          pk = joint(h, 'pinky-finger-metacarpal'), mid = joint(h, 'middle-finger-phalanx-proximal');
-    if (!w || !ix || !pk || !mid) continue;
-    // 手のひらの向き（右手と左手で向きが逆になる）
-    hv.a.subVectors(ix, w); hv.b.subVectors(pk, w);
-    hv.n.crossVectors(hv.a, hv.b);
-    if (h.userData.side === 'left') hv.n.negate();
-    hv.n.normalize();
-    const c = hv.a.copy(w).add(mid).multiplyScalar(0.5);          // 手のひらの真ん中
-    const toEye = hv.b.subVectors(tmpP, c).normalize();
-    if (hv.n.dot(toEye) < 0.55) continue;                         // 手のひらが顔を向いていない
-    gearBtn.position.copy(c).addScaledVector(hv.n, 0.06);
-    gearBtn.lookAt(tmpP);
-    gearBtn.visible = true;
-    // 光線ボタンは、歯車の親指側（人差し指の付け根の方）に並べる
-    hv.s.subVectors(ix, pk);
-    hv.s.addScaledVector(hv.n, -hv.s.dot(hv.n));
-    if (hv.s.lengthSq() < 1e-8) hv.s.set(1, 0, 0);
-    hv.s.normalize();
-    laserBtn.position.copy(gearBtn.position).addScaledVector(hv.s, 0.055);
-    laserBtn.lookAt(tmpP);
-    laserBtn.visible = true;
-    // 一時停止ボタンは、歯車の指先側（中指の付け根の方）に並べる。
-    //   VR180が出ているときは VR180 の一時停止（止めるとシークバーが出る）。それ以外は「写真が歩いてくる」が ON のときだけ
-    const vr180 = !!(A.vr180Shown && A.vr180Shown());
-    const walking = vr180 || settings.parade === 'on';
-    if (walking){
-      hv.f.subVectors(mid, w);
-      hv.f.addScaledVector(hv.n, -hv.f.dot(hv.n));
-      if (hv.f.lengthSq() < 1e-8) hv.f.set(0, 1, 0);
-      hv.f.normalize();
-      drawPauseBtn();
-      pauseBtn.position.copy(gearBtn.position).addScaledVector(hv.f, 0.055);
-      pauseBtn.lookAt(tmpP);
-      pauseBtn.visible = true;
-    }
-    // もう片方の手の人差し指の先で触る（いちばん近いボタンが反応する）
-    const other = hands.find(o => o !== h);
-    const tip = other && joint(other, 'index-finger-tip');
-    const dG = tip ? tip.distanceTo(gearBtn.position) : 9;
-    const dL = tip ? tip.distanceTo(laserBtn.position) : 9;
-    const dP = tip && walking ? tip.distanceTo(pauseBtn.position) : 9;
-    const near = Math.min(dG, dL, dP);
-    const which = near === dG ? 'g' : near === dL ? 'l' : 'p';
-    gearBtn.scale.setScalar(near < 0.06 && which === 'g' ? 1.25 : 1);
-    laserBtn.scale.setScalar(near < 0.06 && which === 'l' ? 1.25 : 1);
-    pauseBtn.scale.setScalar(near < 0.06 && which === 'p' ? 1.25 : 1);
-    if (gearState.armed && near < 0.025){
-      gearState.armed = false;
-      gearState.holdStart = 0;
-      if (which === 'g'){ gearState.holdStart = performance.now(); toggleMenus(); }
-      else if (which === 'l') A.setLaser(!A.laserOn);
-      else if (vr180 && A.vr180Toggle) A.vr180Toggle();
-      else {
-        A.setParam('paradePause', settings.paradePause === 'on' ? 'off' : 'on');
-        A.note(settings.paradePause === 'on' ? '歩くのを一時停止しました' : '歩くのを再開しました');
-      }
-    }
-    // 歯車を触ったままなら長押し。指が少し離れたら（3.5cm）やめる
-    if (gearState.holdStart && dG > 0.035) gearState.holdStart = 0;
-    if (gearState.holdStart){
-      const held = performance.now() - gearState.holdStart;
-      if (held > EXIT_SHOW){
-        drawExitRing(Math.min(1, (held - EXIT_SHOW) / (EXIT_HOLD - EXIT_SHOW)));
-        exitRing.position.copy(gearBtn.position).addScaledVector(hv.b.subVectors(tmpP, gearBtn.position).normalize(), 0.003);
-        exitRing.quaternion.copy(gearBtn.quaternion);
-        exitRing.visible = true;
-      }
-      if (held >= EXIT_HOLD){ gearState.holdStart = 0; exitVR(); }
-    }
-    if (near > 0.05) gearState.armed = true;
-    return;
+  for (const h of hands){
+    const side = h.userData.side, set = palmSets[side];
+    if (!set || (side === 'right' && settings.palmHand !== 'both')) continue;
+    if (!palmMenu(h, set)) set.gearState.holdStart = 0;      // 手のひらをそらしたら、長押しは数え直し
   }
+}
+// 1つの手のひらにボタンを出す。手のひらが顔を向いていなければ false
+function palmMenu(h, { gearBtn, laserBtn, pauseBtn, exitRing, gearState }){
+  const w = joint(h, 'wrist'), ix = joint(h, 'index-finger-metacarpal'),
+        pk = joint(h, 'pinky-finger-metacarpal'), mid = joint(h, 'middle-finger-phalanx-proximal');
+  if (!w || !ix || !pk || !mid) return false;
+  // 手のひらの向き（右手と左手で向きが逆になる）
+  hv.a.subVectors(ix, w); hv.b.subVectors(pk, w);
+  hv.n.crossVectors(hv.a, hv.b);
+  if (h.userData.side === 'left') hv.n.negate();
+  hv.n.normalize();
+  const c = hv.a.copy(w).add(mid).multiplyScalar(0.5);          // 手のひらの真ん中
+  const toEye = hv.b.subVectors(tmpP, c).normalize();
+  if (hv.n.dot(toEye) < 0.55) return false;                         // 手のひらが顔を向いていない
+  gearBtn.position.copy(c).addScaledVector(hv.n, 0.06);
+  gearBtn.lookAt(tmpP);
+  gearBtn.visible = true;
+  // 光線ボタンは、歯車の親指側（人差し指の付け根の方）に並べる
+  hv.s.subVectors(ix, pk);
+  hv.s.addScaledVector(hv.n, -hv.s.dot(hv.n));
+  if (hv.s.lengthSq() < 1e-8) hv.s.set(1, 0, 0);
+  hv.s.normalize();
+  laserBtn.position.copy(gearBtn.position).addScaledVector(hv.s, 0.055);
+  laserBtn.lookAt(tmpP);
+  laserBtn.visible = true;
+  // 一時停止ボタンは、歯車の指先側（中指の付け根の方）に並べる。
+  //   VR180が出ているときは VR180 の一時停止（止めるとシークバーが出る）。それ以外は「写真が歩いてくる」が ON のときだけ
+  const vr180 = !!(A.vr180Shown && A.vr180Shown());
+  const walking = vr180 || settings.parade === 'on';
+  if (walking){
+    hv.f.subVectors(mid, w);
+    hv.f.addScaledVector(hv.n, -hv.f.dot(hv.n));
+    if (hv.f.lengthSq() < 1e-8) hv.f.set(0, 1, 0);
+    hv.f.normalize();
+    drawPauseBtn();
+    pauseBtn.position.copy(gearBtn.position).addScaledVector(hv.f, 0.055);
+    pauseBtn.lookAt(tmpP);
+    pauseBtn.visible = true;
+  }
+  // もう片方の手の人差し指の先で触る（いちばん近いボタンが反応する）
+  const other = hands.find(o => o !== h);
+  const tip = other && joint(other, 'index-finger-tip');
+  const dG = tip ? tip.distanceTo(gearBtn.position) : 9;
+  const dL = tip ? tip.distanceTo(laserBtn.position) : 9;
+  const dP = tip && walking ? tip.distanceTo(pauseBtn.position) : 9;
+  const near = Math.min(dG, dL, dP);
+  const which = near === dG ? 'g' : near === dL ? 'l' : 'p';
+  gearBtn.scale.setScalar(near < 0.06 && which === 'g' ? 1.25 : 1);
+  laserBtn.scale.setScalar(near < 0.06 && which === 'l' ? 1.25 : 1);
+  pauseBtn.scale.setScalar(near < 0.06 && which === 'p' ? 1.25 : 1);
+  if (gearState.armed && near < 0.025){
+    gearState.armed = false;
+    gearState.holdStart = 0;
+    if (which === 'g'){ gearState.holdStart = performance.now(); toggleMenus(); }
+    else if (which === 'l') A.setLaser(!A.laserOn);
+    else if (vr180 && A.vr180Toggle) A.vr180Toggle();
+    else {
+      A.setParam('paradePause', settings.paradePause === 'on' ? 'off' : 'on');
+      A.note(settings.paradePause === 'on' ? '歩くのを一時停止しました' : '歩くのを再開しました');
+    }
+  }
+  // 歯車を触ったままなら長押し。指が少し離れたら（3.5cm）やめる
+  if (gearState.holdStart && dG > 0.035) gearState.holdStart = 0;
+  if (gearState.holdStart){
+    const held = performance.now() - gearState.holdStart;
+    if (held > EXIT_SHOW){
+      drawExitRing(Math.min(1, (held - EXIT_SHOW) / (EXIT_HOLD - EXIT_SHOW)));
+      exitRing.position.copy(gearBtn.position).addScaledVector(hv.b.subVectors(tmpP, gearBtn.position).normalize(), 0.003);
+      exitRing.quaternion.copy(gearBtn.quaternion);
+      exitRing.visible = true;
+    }
+    if (held >= EXIT_HOLD){ gearState.holdStart = 0; exitVR(); }
+  }
+  if (near > 0.05) gearState.armed = true;
+  return true;
 }
 
 function pressed(c, idx){
