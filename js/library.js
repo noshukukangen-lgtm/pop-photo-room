@@ -2,6 +2,7 @@
 //   これまでに読み込んだ動画が並ぶ。押すと自分の正面に出る／もう一度押すとしまう（ライブラリには残る）
 //   右上の × を2回押すと、ライブラリからも消す。「ファイルから追加」で、VRの中から新しい動画を選べる
 //   動画は「登録した日」ごとのフォルダに分かれる（写真ライブラリと同じ使い方）。下のフォルダのボタンで日を選ぶと、その日の動画だけが並ぶ
+//   VR180 は「VR180ライブラリ」に分ける（パネルは同じ物を使い、scope で中身を切り替える。選んでいたフォルダも別々に覚える）
 //     新しい日が上、その日の中は登録した順。前から入っていた動画も、登録したときの日時でその日のフォルダに入る
 import * as THREE from 'three';
 
@@ -10,7 +11,8 @@ const { scene, renderer } = A;
 
 const PW = 1024, HEAD = 110, TW = 316, TH = 300, GAP = 12, COLS = 3, ROWS = 2, ROW_H = TH + GAP;
 const VIEW_H = ROWS * ROW_H;                         // 一覧が見える高さ（2段分。中はスクロールで動かす）
-const FOOT_Y = HEAD + VIEW_H + 6, FOOT_H = 84, PH = FOOT_Y + FOOT_H + 70;
+const FOOT_Y = HEAD + VIEW_H + 6, FOOT_H = 84;
+let PH = FOOT_Y + FOOT_H + 70;                        // VR180ライブラリは、つづけて再生のボタンの分だけ高い（setSize）
 const KIND = { dv: '立体', loop: 'ループ', vr180: 'VR180' };
 
 const cv = document.createElement('canvas'); cv.width = PW; cv.height = PH;
@@ -24,10 +26,21 @@ scene.add(mesh);
 
 // queue：選んだけれどまだ読み込んでいない動画（選んだ順）。busy：いま読み込んでいる動画
 // all：ライブラリの全部の動画。folders：[すべて, 新しい日 … 古い日, 日付不明]。items：いま一覧に並べている動画
+//   scope：'video'＝ふつうの動画（ループ・立体）、'vr180'＝VR180。everything：両方あわせた全部、all：いまの scope の動画
+let scope = 'video', everything = [];
+const inScope = it => (it.kind === 'vr180') === (scope === 'vr180');
 let all = [], folders = [], mode = 'videos';
 let items = [], placed = new Set(), busy = null, queue = [], msg = '', armDel = { id: null, t: 0 };
 const bitmaps = new Map();
 const panelObj = { mesh, hoverIds: [null, null], dragTop: HEAD / PH, ph: PH };   // dragTop：上から何割までをつかむと移動できるか
+// ふつうの動画とVR180で、パネルの高さを変える
+function setSize(){
+  PH = FOOT_Y + FOOT_H * (scope === 'vr180' ? 2 : 1) + 70;
+  cv.height = PH; tex.dispose();
+  mesh.geometry.dispose(); mesh.geometry = new THREE.PlaneGeometry(W, W * PH / PW);
+  panelObj.dragTop = HEAD / PH; panelObj.ph = PH;
+}
+let editing = false;                                  // VR180：リストに入れる動画を選んでいる間
 let drawPending = false;
 const sc = A.makeScroller({ top: HEAD, viewH: VIEW_H, rowH: ROW_H, cols: COLS, count: () => mode === 'folders' ? folders.length : items.length,
   onChange: () => { drawPending = true; } });
@@ -58,17 +71,18 @@ function dayKey(t){
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 function dayLabel(key){
-  if (key === 'all') return 'すべての動画';
+  if (key === 'all') return scope === 'vr180' ? 'すべてのVR180' : 'すべての動画';
   if (key === 'unknown') return '日付不明';
   const [y, mo, d] = key.split('-').map(Number);
   return `${mo}月${d}日（${'日月火水木金土'[new Date(y, mo - 1, d).getDay()]}）`;
 }
 const yearOf = key => /^\d{4}-/.test(key) && Number(key.slice(0, 4)) !== new Date().getFullYear() ? key.slice(0, 4) + '年・' : '';
-const FOLDER_KEY = 'popVideoLibFolder';
-let folder = (() => { try { return localStorage.getItem(FOLDER_KEY) || 'all'; } catch (e) { return 'all'; } })();
+const folderKey = () => scope === 'vr180' ? 'popVR180LibFolder' : 'popVideoLibFolder';
+const readFolder = () => { try { return localStorage.getItem(folderKey()) || 'all'; } catch (e) { return 'all'; } };
+let folder = readFolder();
 function setFolder(key){
   folder = key;
-  try { localStorage.setItem(FOLDER_KEY, key); } catch (e) {}
+  try { localStorage.setItem(folderKey(), key); } catch (e) {}
 }
 const curFolder = () => folders.find(f => f.key === folder) || null;
 // 一覧を作り直す（フォルダ分け・並べる順）
@@ -84,7 +98,7 @@ function rebuild(){
   const list = keys.map(k => ({ key: k, items: days.get(k) }));
   folders = [{ key: 'all', items: list.flatMap(f => f.items) }, ...list];
   if (!curFolder()){                                     // 選んでいた日の動画が全部なくなったとき
-    if (mesh.visible && mode === 'videos') msg = `${dayLabel(folder)}の動画がなくなったので、すべての動画を出しています`;
+    if (mesh.visible && mode === 'videos') msg = `${dayLabel(folder)}の動画がなくなったので、${dayLabel('all')}を出しています`;
     setFolder('all');
   }
   items = curFolder().items;
@@ -144,14 +158,41 @@ function buttons(){
     : { id: 'folder', x0: 246, x1: 546, y0: fy0, y1: fy1, text: dayLabel(folder), icon: true, act: openFolders });
   list.push({ id: 'file', x0: 558, x1: 858, y0: fy0, y1: fy1, text: 'ファイルから追加', act: addFromVR });
   list.push({ id: 'close', x0: 870, x1: 1000, y0: fy0, y1: fy1, text: '閉じる', act: close });
+  if (scope === 'vr180' && A.vrList){
+    const L = A.vrList, y0 = fy0 + FOOT_H, y1 = fy1 + FOOT_H, n = L.ids().length;
+    const add = (id, x0, x1, text, act, main) => list.push({ id, x0, x1, y0, y1, text, act, main });
+    if (editing){
+      add('ldone', 24, 400, '選び終わる', () => { editing = false; draw(); }, true);
+      add('lclear', 412, 700, 'リストを空にする', () => { L.clear(); draw(); });
+      if (n) add('lplay', 712, 1000, '▶ つづけて再生', playList);
+    } else if (L.playing()){
+      add('lprev', 24, 250, '⏮ 前へ', () => L.prev());
+      add('lnext', 262, 488, '次へ ⏭', () => L.next());
+      add('lstop', 500, 1000, 'つづけて再生をやめる', () => L.stop());
+    } else {
+      add('ledit', 24, 400, n ? `リストを直す（${n} 本）` : 'リストを作る', () => { editing = true; msg = ''; if (mode === 'folders') showVideos(); else draw(); });
+      if (n || items.length) add('lplay', 412, 1000, n ? `▶ リストをつづけて再生（${n} 本）` : `▶ 全部つづけて再生（${items.length} 本）`, playList, true);
+    }
+  }
   return list;
+}
+// リストがあればリストを、なければ今のフォルダの動画を、つづけて再生する。見るのに邪魔なのでパネルは閉じる
+function playList(){
+  const ids = A.vrList.ids();
+  queue = queue.filter(id => !everything.some(o => o.id === id && o.kind === 'vr180'));
+  A.vrList.start(ids.length ? ids : items.map(it => it.id));
+  close();
 }
 
 function tileStatus(it, on){
   if (busy === it.id) return ['読み込み中…', '#fc8'];
   const q = queue.indexOf(it.id);
   if (q >= 0) return [`順番待ち（${q + 1}）`, '#fd6'];
-  return on ? ['● 出ています', '#7cf'] : ['しまってあります', '#99a'];
+  const pl = it.kind === 'vr180' && A.vrList && A.vrList.playing();
+  if (pl && pl.id === it.id) return [pl.loading ? '読み込み中…' : `▶ ${pl.i + 1} / ${pl.n} 本目`, '#7cf'];
+  if (on) return ['● 出ています', '#7cf'];
+  if (it.kind === 'vr180' && it.pos > 5) return [`続き ${Math.floor(it.pos / 60)}:${pad2(Math.floor(it.pos % 60))}`, '#ffd36b'];   // 前に見ていた所
+  return ['しまってあります', '#99a'];
 }
 
 // 見本の絵を枠に収めて描く
@@ -173,16 +214,17 @@ function draw(){
   g.fillStyle = 'rgba(18,22,30,0.94)'; rr(g, 0, 0, PW, PH, 40); g.fill();
   g.textBaseline = 'middle';
   g.fillStyle = '#fff'; g.font = 'bold 50px sans-serif'; g.textAlign = 'left';
-  g.fillText('動画ライブラリ', 36, HEAD / 2 + 4);
+  if (scope === 'vr180') g.font = 'bold 42px sans-serif';      // 真ん中の「ここをつかんで移動」に重ならないように
+  g.fillText(scope === 'vr180' ? 'VR180ライブラリ' : '動画ライブラリ', 36, HEAD / 2 + 4);
   g.fillStyle = '#8ab'; g.font = '30px sans-serif'; g.textAlign = 'right';
-  const waiting = queue.length + (busy ? 1 : 0);
+  const waiting = all.filter(it => it.id === busy || queue.includes(it.id)).length;
   g.fillText(mode === 'folders' ? `${folders.length - 1} フォルダ・${all.length} 本` : waiting ? `${items.length} 本・読み込み待ち ${waiting}` : `${items.length} 本`, PW - 32, HEAD / 2 + 4);
   const hov = panelObj.hoverIds || [];
   if (A.drawGrabber) A.drawGrabber(g, PW, HEAD, hov.includes('drag'));   // 上の帯をつかむと移動できる
   const bs = buttons();
   if (!all.length){
     g.fillStyle = '#ccd'; g.font = '34px sans-serif'; g.textAlign = 'center';
-    g.fillText('まだ動画がありません', PW / 2, HEAD + 220);
+    g.fillText(scope === 'vr180' ? 'まだVR180の動画がありません' : 'まだ動画がありません', PW / 2, HEAD + 220);
     g.font = '28px sans-serif';
     g.fillText('下の「ファイルから追加」か、VRを出た画面で動画を選んでください', PW / 2, HEAD + 280);
   }
@@ -211,11 +253,19 @@ function draw(){
       rr(g, b.x0, b.y0, TW, TH, 20); g.fill();
       // 見本の絵
       drawThumb(g, it, b.x0 + 10, b.y0 + 10);
+      // リストの何番目か
+      const no = scope === 'vr180' && A.vrList ? A.vrList.no(it.id) : 0;
+      if (no || (editing && scope === 'vr180')){
+        g.beginPath(); g.arc(b.x0 + 46, b.y0 + 46, 32, 0, Math.PI * 2);
+        g.fillStyle = no ? '#ffd23f' : 'rgba(0,0,0,0.55)'; g.fill();
+        g.strokeStyle = no ? '#fff' : '#ffd23f'; g.lineWidth = 4; g.stroke();
+        if (no){ g.fillStyle = '#111'; g.font = 'bold 36px sans-serif'; g.textAlign = 'center'; g.fillText(no, b.x0 + 46, b.y0 + 48); }
+      }
       g.textAlign = 'left'; g.fillStyle = '#fff'; g.font = '30px sans-serif';
       g.fillText(shortName(it.name), b.x0 + 14, b.y0 + 236);
       g.font = 'bold 26px sans-serif';
       g.fillStyle = col;
-      g.fillText(`${KIND[it.kind] || ''}　${st}`, b.x0 + 14, b.y0 + 274);
+      g.fillText(scope === 'vr180' ? st : `${KIND[it.kind] || ''}　${st}`, b.x0 + 14, b.y0 + 274);
       if (hot){ g.strokeStyle = '#fff'; g.lineWidth = 6; rr(g, b.x0, b.y0, TW, TH, 20); g.stroke(); }
       continue;
     }
@@ -235,7 +285,7 @@ function draw(){
   }
   for (const b of bs.filter(b => !b.grid)){
     const hot = hov.includes(b.id);
-    g.fillStyle = hot ? '#3d8bff' : b.icon ? '#34466a' : '#2d3a4f';
+    g.fillStyle = hot ? '#3d8bff' : b.main ? '#2f6fd6' : b.icon ? '#34466a' : '#2d3a4f';
     rr(g, b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, 18); g.fill();
     if (hot){ g.strokeStyle = '#fff'; g.lineWidth = 6; rr(g, b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, 18); g.stroke(); }
     const cy = (b.y0 + b.y1) / 2, ic = b.icon ? 62 : 0;
@@ -246,9 +296,11 @@ function draw(){
   }
   g.textAlign = 'center'; g.fillStyle = msg ? '#fc8' : '#89a';
   const hint = msg || (mode === 'folders' ? '登録した日ごとのフォルダです。押すとその日の動画だけが並びます'
+    : scope === 'vr180' && editing ? '見たい順に押すと番号がつきます・もう一度押すと外れます（フォルダをまたいでもOK）'
+    : scope === 'vr180' ? '押すと見られます（一度に1本。別のを押すと入れ替わり）・もう一度押すとしまう・× を2回で消す'
     : 'つまんで上下でスクロール・押すと正面に出す（続けて選べます）・× を2回で消す');
   fitFont(g, hint, PW - 40, 26);
-  g.fillText(hint, PW / 2, FOOT_Y + FOOT_H + 34);
+  g.fillText(hint, PW / 2, PH - 36);
   tex.needsUpdate = true;
 }
 
@@ -261,10 +313,13 @@ function at(uv){
 //   順番待ちの動画をもう一度押すと、取り消し。出ている動画を押すと、しまう
 function toggle(it){
   msg = '';
+  if (editing && scope === 'vr180'){ A.vrList.toggle(it.id); draw(); return; }
   const q = queue.indexOf(it.id);
   if (q >= 0){ queue.splice(q, 1); draw(); return; }
   if (busy === it.id) return;
   if (placed.has(it.id)){ A.videoLib.unplace(it.id); placed = A.videoLib.placed(); draw(); return; }
+  if (it.kind === 'vr180') queue = queue.filter(id => !everything.some(o => o.id === id && o.kind === 'vr180'));   // VR180 は一度に1本なので、待っているのは最後に選んだ物だけ
+  if (it.kind === 'vr180' && A.vrList) A.vrList.stop();
   queue.push(it.id);
   draw();
   runQueue();
@@ -284,9 +339,11 @@ async function runQueue(){
 
 let thumbing = false;
 async function refresh(){
-  try { all = await A.videoLib.list(); } catch (e) { all = []; msg = 'ライブラリを読めませんでした'; }
+  try { everything = await A.videoLib.list(); } catch (e) { everything = []; msg = 'ライブラリを読めませんでした'; }
   placed = A.videoLib.placed();
-  queue = queue.filter(id => all.some(it => it.id === id));
+  if (A.vrList && everything.length) A.vrList.prune(id => everything.some(it => it.id === id));
+  all = everything.filter(inScope);
+  queue = queue.filter(id => everything.some(it => it.id === id));
   rebuild();
   for (const it of all) if (it.thumb && !bitmaps.has(it.id)){
     try { bitmaps.set(it.id, await createImageBitmap(it.thumb)); } catch (e) {}
@@ -295,8 +352,9 @@ async function refresh(){
   // 見本の絵がない動画（前の版で入れたもの）は、1本ずつ作る
   if (thumbing) return;
   thumbing = true;
+  const sc0 = scope;
   try {
-    for (const it of folders[0].items) if (!it.thumb && !bitmaps.has(it.id) && mesh.visible){
+    for (const it of folders[0].items) if (!it.thumb && !bitmaps.has(it.id) && mesh.visible && scope === sc0){
       try {
         const b = await A.videoLib.makeThumbFor(it.id);
         if (b) bitmaps.set(it.id, await createImageBitmap(b));
@@ -304,9 +362,10 @@ async function refresh(){
       draw();
     }
   } finally { thumbing = false; }
+  if (scope !== sc0 && mesh.visible) refresh();        // 途中でもう片方のライブラリに切り替えたとき
 }
 
-function close(){ mesh.visible = false; msg = ''; sc.stop(); }
+function close(){ mesh.visible = false; msg = ''; editing = false; sc.stop(); }
 
 Object.assign(panelObj, {
   click: uv => { const b = at(uv); if (b) b.act(); },
@@ -319,18 +378,23 @@ Object.assign(panelObj, {
 });
 A.uiPanels.push(panelObj);
 
-A.openLibrary = like => {
+function open(like, sc1){
+  editing = false;
+  if (scope !== sc1){ scope = sc1; setSize(); folder = readFolder(); if (everything.length){ all = everything.filter(inScope); rebuild(); } }
   if (!(A.placeMenu && A.placeMenu(mesh))) A.showPanelAt(mesh, like);
   msg = ''; mode = 'videos'; sc.y = 0;
   refresh();
-};
+}
+A.openLibrary = like => open(like, 'video');
+A.openVR180Library = like => open(like, 'vr180');
+A.libraryRedraw = () => { if (mesh.visible){ placed = A.videoLib.placed(); draw(); } };
 A.libraryChanged = () => { if (mesh.visible) refresh(); };
 
 // 出ている・しまってあるの表示を、ほかの操作（つかんで消すなど）に合わせる
 setInterval(() => {
   if (!mesh.visible) return;
   const p = A.videoLib.placed();
-  if (p.size !== placed.size || [...p].some(id => !placed.has(id))){ placed = p; draw(); }
+  if (p.size !== placed.size || [...p].some(id => !placed.has(id))){ placed = p; scope === 'vr180' ? refresh() : draw(); }   // VR180 は「続き」の時間も読み直す
 }, 1000);
 
 // VRを出たらパネルは閉じる

@@ -411,8 +411,8 @@ const kindOf = r => r.kind || (r.dv ? 'dv' : 'loop');
 A.videoLib = {
   // ライブラリの一覧（古い順）。動画そのものは読み込まない
   async list(){
-    const recs = await vAll();
-    return recs.map(r => ({ id: r.id, name: r.name || '', kind: kindOf(r), thumb: r.thumb || null, time: r.time || 0 }))
+    const recs = await vAll(), pos = readPos();      // pos：VR180 で前に見ていた場所（秒）
+    return recs.map(r => ({ id: r.id, name: r.name || '', kind: kindOf(r), thumb: r.thumb || null, time: r.time || 0, pos: pos[r.id] || 0 }))
                .sort((a, b) => a.time - b.time);
   },
   // 今、部屋に出ている動画の id
@@ -434,12 +434,13 @@ A.videoLib = {
     return rec.thumb;
   },
   // 部屋に出す（VRの中なら自分の正面に）
-  async place(id){
+  //   fromStart：前に見ていた所からではなく最初から　keepYaw：映像の正面の向きを、今出ているVR180から引き継ぐ（どちらもVR180だけ）
+  async place(id, opt = {}){
     const rec = await vGet(id);
     if (!rec) throw new Error('ライブラリに見つかりません');
     const v = await makeVideo(rec.video);
     const kind = kindOf(rec), label = rec.name || '動画';
-    if (kind === 'vr180'){ await loadVR180(rec.video, v, rec.name, id); return; }
+    if (kind === 'vr180'){ await loadVR180(rec.video, v, rec.name, id, opt); return; }
     placeNext = true;
     try {
       if (kind === 'dv') await load3DVideo(rec.video, label, v, id);
@@ -480,7 +481,8 @@ const readPos = () => { try { return JSON.parse(localStorage.getItem(POS_KEY) ||
 function savePos(){
   if (!vr || !vr.libId || !vr.started) return;
   const all = readPos(), t = vr.v.currentTime || 0;
-  all[vr.libId] = +t.toFixed(1);
+  if (isFinite(vr.v.duration) && t > vr.v.duration - 5) delete all[vr.libId];      // 終わりまで見たら、次は最初から
+  else all[vr.libId] = +t.toFixed(1);
   try { localStorage.setItem(POS_KEY, JSON.stringify(all)); } catch (e) {}
 }
 setInterval(() => { if (vr && !vr.v.paused) savePos(); }, 5000);
@@ -534,9 +536,10 @@ void main(){
   #include <colorspace_fragment>
 }`;
 
-async function loadVR180(file, opened, name, libId){
+async function loadVR180(file, opened, name, libId, opt = {}){
   status.textContent = 'VR180の動画を開いています…（30秒ほどかかることがあります）';
   const v = opened || await makeVideo(file);
+  const yaw = opt.keepYaw && vr && !vr.needYaw ? vr.baseYaw : null;
   clearVR180();
   // 型紙つきかどうか：名前に「packed」があるか、縦横比が 3:4 に近い（ふつうのVR180は 1:2）
   const packed = /packed/i.test(name || file.name || '') || v.videoHeight > v.videoWidth * 0.62;
@@ -568,9 +571,9 @@ async function loadVR180(file, opened, name, libId){
     group.add(mesh);
   });
   A.scene.add(group);
-  vr = { group, v, tex, needYaw: true, libId, started: false };
+  vr = { group, v, tex, needYaw: yaw == null, baseYaw: yaw || 0, libId, started: false };
   // 前に見ていた場所から続ける（動画ごとに覚えておく。終わり近くまで見ていたら最初から）
-  const at = libId && readPos()[libId];
+  const at = !opt.fromStart && libId && readPos()[libId];
   if (at > 5 && isFinite(v.duration) && at < v.duration - 5){
     try { v.currentTime = at; } catch (e) {}
     vr.started = true;

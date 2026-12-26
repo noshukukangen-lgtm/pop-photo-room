@@ -24,7 +24,7 @@ A.setLaser = on => {
 const PW = 1024, HEAD = 110, TABH = 92, ROWH = 80;
 const PAGE_KEY = 'popPhotoPanelPage';
 const PAGES = [
-  { name:'部屋', rows:[{ type:'room' }, { type:'photolib' }, { type:'library' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'vr180' }, { type:'clear' }] },   // VRを出るのは、手のひらの歯車かスティック押し込みの長押し
+  { name:'部屋', rows:[{ type:'room' }, { type:'photolib' }, { type:'library' }, { type:'vrlib' }, { type:'arrange' }, { type:'cutall' }, { type:'laser' }, { type:'vr180' }, { type:'clear' }] },   // VRを出るのは、手のひらの歯車かスティック押し込みの長押し
   { name:'写真', keys:['hires', 'lod', 'depth', 'relief', 'smooth', 'inflate', 'faceFit', 'tear', 'thresh', 'depthCut', 'back'] },
   { name:'動画・動き', keys:['vidBright', 'vidGamma', 'vidSat', 'follow', 'idle', 'parade', 'paradePause', 'walkSpd', 'stopSec', 'bobSpd', 'bobAmp'] },
   { name:'再生', pre:[{ type:'waveAll' }], keys:['waveMax', 'waveNear', 'waveFar', 'waveSec', 'bobSpd', 'bobAmp'] },
@@ -115,6 +115,9 @@ function rowButtons(r, i){
   ];
   else if (r.type === 'library') list = [
     { x0:660, x1:1000, y0, y1, text:'選ぶ・しまう', act:() => { if (A.openLibrary){ panel.visible = false; A.openLibrary(panel); } } },
+  ];
+  else if (r.type === 'vrlib') list = [
+    { x0:660, x1:1000, y0, y1, text:'選ぶ・しまう', act:() => { if (A.openVR180Library){ panel.visible = false; A.openVR180Library(panel); } } },
   ];
   else if (r.type === 'arrange') list = [
     { x0:420, x1:650, y0, y1, text:'前に並べる', act:() => { A.arrangeAround('front'); A.drawPanel(); } },
@@ -211,6 +214,7 @@ A.drawPanel = () => {
     if (r.type === 'laser') g.fillText('手の光線', 36, cy);
     if (r.type === 'photolib') g.fillText('写真ライブラリ', 36, cy);
     if (r.type === 'library') g.fillText('動画ライブラリ', 36, cy);
+    if (r.type === 'vrlib') g.fillText('VR180ライブラリ', 36, cy);
     if (r.type === 'room'){
       const nm = A.roomName ? A.roomName(A.curRoom) : '';
       g.fillText('部屋：', 36, cy);

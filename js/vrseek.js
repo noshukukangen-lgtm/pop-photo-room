@@ -10,6 +10,7 @@
 //       コントローラー：バーを指してトリガーを引いたまま、横に動かす
 //     動かしている間は、その場面の絵がすぐ見える。指を離すとそこから
 //   ・下のボタン：−1分 / −10秒 / ▶ 再生 / +10秒 / +1分
+//   ・プレイリストをつづけて再生しているときは、上に「前の動画」「次の動画」も出る（vrlist.js）
 //   ・歯車でメニューを閉じるとバーも消える（止めたまま）。もう一度「⏸」ボタンで再生
 import * as THREE from 'three';
 const A = window.APP;
@@ -45,6 +46,9 @@ const BTNS = [
   });
 })();
 
+const LIST_BTNS = [{ id: 'lprev', text: '⏮ 前へ', x0: 430, x1: 650 }, { id: 'lnext', text: '次へ ⏭', x0: 670, x1: 890 }];
+const LB_Y0 = 40, LB_Y1 = 146;
+const listOn = () => !!(A.vrList && A.vrList.playing());
 const panelObj = { mesh, hoverIds: [null, null], dragTop: 0, ph: PH };
 let userPaused = false;
 let dragT = null;              // なぞっている間の時間（秒）
@@ -75,6 +79,12 @@ function draw(){
   g.fillText('⏸ 一時停止中', 60, 92);
   g.fillStyle = '#fff'; g.font = 'bold 96px sans-serif'; g.textAlign = 'right';
   g.fillText(`${fmt(t)} / ${fmt(dur)}`, PW - 60, 100);
+  if (listOn()) for (const b of LIST_BTNS){
+    const on = (panelObj.hoverIds || []).includes(b.id) || pokeHot === b.id;
+    g.fillStyle = on ? '#4a5a78' : '#2a3448'; rr(g, b.x0, LB_Y0, b.x1 - b.x0, LB_Y1 - LB_Y0, 24); g.fill();
+    g.fillStyle = '#fff'; g.font = 'bold 48px sans-serif'; g.textAlign = 'center';
+    g.fillText(b.text, (b.x0 + b.x1) / 2, (LB_Y0 + LB_Y1) / 2 + 4);
+  }
   // バー
   const f = dur ? Math.min(1, Math.max(0, t / dur)) : 0;
   const x = BX0 + (BX1 - BX0) * f;
@@ -110,6 +120,7 @@ function at(uv){
   const [x, y] = px(uv);
   if (y >= HIT_Y0 && y <= HIT_Y1 && x >= BX0 - 70 && x <= BX1 + 70) return 'bar';
   if (y >= BTN_Y0 && y <= BTN_Y1) for (const b of BTNS) if (x >= b.x0 && x <= b.x1) return b.id;
+  if (listOn() && y >= LB_Y0 && y <= LB_Y1) for (const b of LIST_BTNS) if (x >= b.x0 && x <= b.x1) return b.id;
   return null;
 }
 function timeAtX(x){
@@ -132,6 +143,7 @@ function seekTo(t, final){
 function press(id){
   const v = video();
   if (!v) return;
+  if (id === 'lprev' || id === 'lnext'){ userPaused = false; close(); if (id === 'lnext') A.vrList.next(); else A.vrList.prev(); return; }
   const b = BTNS.find(q => q.id === id);
   if (!b) return;
   if (b.play){ resume(); return; }
@@ -225,9 +237,10 @@ function updatePoke(){
 }
 
 // 時間の表示を動かす（止まっていても、読み込みが終わると絵が変わるので 0.25秒ごとに描き直す）
-let acc = 0;
+let acc = 0, lastV = null;
 A.frameHooks.push(dt => {
   const v = video();
+  if (v !== lastV){ lastV = v; userPaused = false; if (mesh.visible) close(); }      // 動画が入れ替わった
   if (mesh.visible && (!v || !renderer.xr.isPresenting)){ close(); userPaused = false; return; }
   if (!mesh.visible) return;
   updatePoke();
