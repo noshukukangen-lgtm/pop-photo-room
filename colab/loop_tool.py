@@ -16,6 +16,8 @@
 #   VR180を長いままにすると、元の画質のまま「型紙つきの普通の動画（〜_vr180_packed.mp4）」にする
 #   VR180を長いままにするときは10秒ごとに区切って保存するので、途中で落ちても、同じ動画でもう一度実行すれば続きから作れる
 #   （Colabでは「マイドライブ/飛び出す写真ルーム_作業用」に保存。そのフォルダにしか書かない）
+#   夜にまとめて作る：loop_tool.night()。「1_これから作る」に入れた動画を順番に作り、終わったら Pod を消す・Colab を切る
+#   朝に受け取る（RunPod）：loop_tool.morning()
 #   VR180の切り抜きAIは MatAnyone-E（新しい・おすすめ）と Robust Video Matting（これまで）から選べる
 import os, re, json, subprocess, shutil, tempfile, base64, io, unicodedata
 from concurrent.futures import ThreadPoolExecutor
@@ -435,7 +437,7 @@ def _video_encoder(light, log):
 
 # ---------- 途中から再開できるようにする（10秒ごとに区切って保存） ----------
 #   Colab ：Googleドライブの「マイドライブ/飛び出す写真ルーム_作業用」に区切りを置く（ランタイムが落ちても残る）
-#   RunPod：Podのディスク（/content/work）に置く（カーネルが落ちても残る。家族の動画は Global volume には置かない）
+#   RunPod：Global volume の「VR180/_途中」に置く（Podが消えても残る）。Global volume がないときは Podのディスク（/content/work）
 #   同じ動画（名前と大きさが同じ）・同じ場面・同じ画質でもう一度実行すると、済んだ区切りを飛ばして続きから作る
 #   全部できたら1本につないで、区切りは消す
 CHUNK_SEC = 10          # 何秒ごとに区切って保存するか
@@ -450,12 +452,94 @@ def _on_runpod():
     return bool(os.environ.get('RUNPOD_POD_ID'))
 
 
+def _gv_root():
+    """RunPodの Global volume の中の、VR180の置き場所"""
+    return ('/workspace-global' if os.path.isdir('/workspace-global') else '/workspace') + '/VR180'
+
+
+def _fs_kind(path):
+    """path が載っているディスクの種類（別のディスクでなければ None）"""
+    try:
+        for line in open('/proc/mounts'):
+            _, mnt, fs = line.split()[:3]
+            if mnt == path:
+                return fs
+    except Exception:
+        pass
+    return None
+
+
+def _gv_ok():
+    """RunPodで、Podを消しても残るディスク（Global volume など）がつながっているか。
+    Podと一緒に消える Volume disk と取り違えると動画がなくなるので、はっきり分かるときだけ True"""
+    if not _on_runpod():
+        return False
+    fs = _fs_kind(os.path.dirname(_gv_root())) or ''
+    if re.match(r'(fuse|nfs|ceph|virtiofs|9p|lustre|beegfs|glusterfs)', fs):
+        return True
+    # 前の別のPodが書いた印が残っていれば、Podを消しても残るディスク
+    try:
+        pods = open(f'{_gv_root()}/_途中/pods.txt').read().split()
+        return any(p != os.environ.get('RUNPOD_POD_ID') for p in pods)
+    except Exception:
+        return False
+
+
+def _put(src, dst):
+    """大事なファイルを置き場所に書く。Global volume は名前の付け替えが安全にできないので、
+    直接書いて、大きさを確かめてから「.ok」の印を付ける。ほかの場所では、書き終わってから名前を付ける"""
+    size = os.path.getsize(src)
+    gv = _on_runpod() and os.path.abspath(dst).startswith(os.path.dirname(_gv_root()) + '/')
+    to = dst if gv else dst + '.tmp'
+    if gv and os.path.exists(dst + '.ok'):
+        os.remove(dst + '.ok')
+    with open(src, 'rb') as a, open(to, 'wb') as b:
+        shutil.copyfileobj(a, b, 8 << 20)
+        b.flush()
+        try:
+            os.fsync(b.fileno())
+        except OSError:
+            pass                                # この命令に対応していないディスク
+    if os.path.getsize(to) != size:
+        raise RuntimeError(f'保存した大きさが合いません：{os.path.basename(dst)}')
+    if gv:
+        with open(dst + '.ok', 'w') as f:
+            f.write(str(size))
+    else:
+        os.replace(to, dst)
+
+
+def _pod_mark():
+    """どのPodで書いたかの印（次のPodで見えれば、消しても残るディスクだと分かる）"""
+    p, me = f'{_gv_root()}/_途中/pods.txt', os.environ.get('RUNPOD_POD_ID', '')
+    old = open(p).read().split() if os.path.exists(p) else []
+    if me and me not in old:
+        with open(p, 'w') as f:
+            f.write('\n'.join(old[-4:] + [me]))
+
+
+def _saved(p):
+    """_put で最後まで書けているか"""
+    if not os.path.exists(p):
+        return False
+    if _on_runpod() and os.path.abspath(p).startswith(os.path.dirname(_gv_root()) + '/'):
+        try:
+            return int(open(p + '.ok').read()) == os.path.getsize(p)
+        except Exception:
+            return False
+    return True
+
+
 def _work_setup(log=print):
     """途中の区切りを置く場所を決める。Colabではドライブにつなぐ（作業用フォルダにしか書かない）"""
     global WORK_DIR
     if WORK_DIR:
         return WORK_DIR
-    if not _on_runpod():
+    if _gv_ok():
+        WORK_DIR = f'{_gv_root()}/_途中'
+        os.makedirs(WORK_DIR, exist_ok=True)
+        _pod_mark()
+    elif not _on_runpod():
         try:
             if not os.path.isdir('/content/drive/MyDrive'):
                 log('途中から再開できるように、Googleドライブにつなぎます（「マイドライブ/飛び出す写真ルーム_作業用」にしか書きません）')
@@ -473,7 +557,8 @@ def _work_setup(log=print):
     for d in os.listdir(WORK_DIR):
         p = os.path.join(WORK_DIR, d)
         try:
-            if os.path.isdir(p) and time.time() - os.path.getmtime(p) > WORK_KEEP_DAYS * 86400:
+            # 途中のものの名前（〜_英数字10文字）だけ。ほかのフォルダには絶対にさわらない
+            if re.search(r'_[0-9a-f]{10}$', d) and os.path.isdir(p) and time.time() - os.path.getmtime(p) > WORK_KEEP_DAYS * 86400:
                 shutil.rmtree(p, ignore_errors=True)
         except Exception:
             pass
@@ -489,6 +574,57 @@ MAE_SRC = '/content/MatAnyone-E'
 MAE_URL = 'https://github.com/Shuyun-Wang/MatAnyone-E/releases/download/v1.0.0/matanyone_e.pth'
 _mae = None
 _seg = None
+# 切り抜きAIを、使うGPUに合わせて組み直して速くする（公式の標準の動かし方。開発元の測定で約1.5倍）。最初に数分よけいにかかる。
+# うまく動かないGPUでは、自動でオフにして続きから作り直す
+MAE_FAST = True
+_mae_fast_on = False
+_interp0 = None
+
+
+def _mae_speed_up(net):
+    global _mae_fast_on, _interp0
+    import torch
+    import torch.nn.functional as F
+    torch.set_float32_matmul_precision('high')
+    torch.backends.cudnn.benchmark = True
+    if _interp0 is None:
+        _interp0 = F.interpolate
+    base = _interp0
+
+    def interpolate(input, size=None, scale_factor=None, mode='nearest', align_corners=None,
+                    recompute_scale_factor=None, antialias=False):
+        # 縮小（area）だけを、組み直しやすい同じ意味の計算に置き換える（公式と同じ）
+        if mode == 'area' and input.dim() == 4 and not recompute_scale_factor and (size is None) != (scale_factor is None):
+            H, W_ = input.shape[-2:]
+            if size is not None:
+                h, w = (size, size) if isinstance(size, int) else (int(size[0]), int(size[1]))
+            else:
+                sh, sw = (scale_factor, scale_factor) if isinstance(scale_factor, (int, float)) else scale_factor
+                h, w = int(H * sh), int(W_ * sw)
+            if 0 < h <= H and 0 < w <= W_ and (H > h or W_ > w):
+                if H % h == 0 and W_ % w == 0:
+                    return F.avg_pool2d(input, kernel_size=(H // h, W_ // w))
+                x = F.adaptive_avg_pool2d(input, (H, w)) if W_ != w else input
+                return F.adaptive_avg_pool2d(x, (h, w)) if H != h else x
+        return base(input, size=size, scale_factor=scale_factor, mode=mode, align_corners=align_corners,
+                    recompute_scale_factor=recompute_scale_factor, antialias=antialias)
+    F.interpolate = interpolate
+    for name in ('pixel_encoder', 'mask_decoder', 'mask_encoder', 'pix_feat_proj', 'key_proj',
+                 'object_transformer', 'object_summarizer', 'pixel_fuser', 'temp_sparity'):
+        setattr(net, name, torch.compile(getattr(net, name), dynamic=False))
+    _mae_fast_on = True
+
+
+def _mae_slow_down():
+    """高速化をやめて、AIを読み込み直す"""
+    global MAE_FAST, _mae_fast_on, _mae
+    import gc, torch
+    import torch.nn.functional as F
+    if _interp0 is not None:
+        F.interpolate = _interp0
+    MAE_FAST, _mae_fast_on, _mae = False, False, None
+    gc.collect()
+    torch.cuda.empty_cache()
 
 
 def _mae_model(log=print):
@@ -500,7 +636,8 @@ def _mae_model(log=print):
     if not os.path.isdir(os.path.join(MAE_SRC, 'matanyone_e')):
         log('MatAnyone-E を取ってきています…（初回だけ）')
         subprocess.run(['git', 'clone', '-q', '--depth', '1', 'https://github.com/Shuyun-Wang/MatAnyone-E.git', MAE_SRC], check=True)
-    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'hydra-core>=1.3.2', 'omegaconf', 'einops'], check=True)
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'hydra-core>=1.3.2', 'omegaconf', 'einops',
+                    'av', 'imageio', 'huggingface_hub', 'safetensors', 'tqdm', 'requests'], check=True)
     if MAE_SRC not in sys.path:
         sys.path.insert(0, MAE_SRC)
     # 学習済みデータ（約120MB）。RunPodでは Global volume の AI置き場に置くので、2回目からはダウンロードしない
@@ -517,6 +654,14 @@ def _mae_model(log=print):
     GlobalHydra.instance().clear()           # ほかのAI（MatAnyone 2 など）が先に設定を読んでいても止まらないように
     from matanyone_e.utils.get_default_model import get_matanyone_e_model
     _mae = get_matanyone_e_model(ckpt, torch.device('cuda'))
+    if MAE_FAST:
+        try:
+            _mae_speed_up(_mae)
+            log('切り抜きAIを速くする設定を入れました（最初の1区切りだけ、組み直しで数分よけいにかかります）')
+        except Exception as e:
+            log(f'速くする設定は使えなかったので、ふつうの速さで作ります（{e}）')
+            _mae_slow_down()
+            return _mae_model(log)
     return _mae
 
 
@@ -575,11 +720,86 @@ class _MaeEye:
             return (a.clamp(0, 1) * 255).byte().cpu().numpy()
 
 
-def make_vr_packed(path, t, log, box, light=False, matte_fn=None, quality=None, ai=None):
+class _Ahead:
+    """切り抜きAIが動いている間に、次のコマの読み込み・できたコマの書き出しを後ろで進める（AIを待たせない）"""
+    def __init__(self, dec, size, n, enc):
+        import queue, threading
+        self.q_in, self.q_out, self.err = queue.Queue(4), queue.Queue(4), None
+        self.quit = False
+
+        def read():
+            try:
+                for _ in range(n):
+                    buf = dec.stdout.read(size)
+                    ok = len(buf) == size
+                    while not self.quit:
+                        try:
+                            self.q_in.put(buf if ok else None, timeout=0.5)
+                            break
+                        except queue.Full:
+                            pass
+                    if not ok or self.quit:
+                        return
+            except Exception as e:
+                self.err = self.err or e
+            finally:
+                while not self.quit:
+                    try:
+                        self.q_in.put(None, timeout=0.5)
+                        break
+                    except queue.Full:
+                        pass
+
+        def write():
+            while True:
+                b = self.q_out.get()
+                if b is None:
+                    return
+                if self.err is None:
+                    try:
+                        enc.stdin.write(b)
+                    except Exception as e:
+                        self.err = e          # このあとは捨てるだけ（入れる側が止まらないように）
+        self.t = [threading.Thread(target=read, daemon=True), threading.Thread(target=write, daemon=True)]
+        for x in self.t:
+            x.start()
+
+    def get(self):
+        return self.q_in.get()
+
+    def put(self, b):
+        if self.err is not None:
+            raise RuntimeError(f'動画の読み書きに失敗しました（{self.err}）')
+        self.q_out.put(b)
+
+    def close(self):
+        self.quit = True
+        self.q_out.put(None)
+        self.t[1].join()
+
+
+def make_vr_packed(path, t, log, box, light=False, matte_fn=None, quality=None, ai=None, span=None, save_dir=None):
+    """span：(始まりの秒, 長さの秒)。書かなければ t の前後1分ずつ
+    save_dir：できた動画を、パソコンにダウンロードする代わりに保存する場所。保存した場所を返す"""
+    try:
+        return _make_vr_packed(path, t, log, box, light, matte_fn, quality, ai, span, save_dir)
+    except Exception as e:
+        if not _mae_fast_on:
+            raise
+        err = str(e).strip().splitlines()[0][:200] if str(e).strip() else type(e).__name__
+    log(f'途中で止まりました（{err}）。切り抜きAIを速くする設定をやめて、続きから作り直します')
+    _mae_slow_down()
+    return _make_vr_packed(path, t, log, box, light, matte_fn, quality, ai, span, save_dir)
+
+
+def _make_vr_packed(path, t, log, box, light, matte_fn, quality, ai, span, save_dir):
     import hashlib, time
     dur = duration(path)
-    s = max(0.0, t - FULL_HALF)
-    L = min(dur, t + FULL_HALF) - s
+    if span:
+        s, L = max(0.0, span[0]), min(dur - max(0.0, span[0]), span[1])
+    else:
+        s = max(0.0, t - FULL_HALF)
+        L = min(dur, t + FULL_HALF) - s
     W0, H0, fps0 = _probe(path)
     fps = min(float(VR_FPS_MAX), fps0) if fps0 > 0 else 30.0
     quality = quality or ('light' if light else 'orig')
@@ -609,7 +829,7 @@ def make_vr_packed(path, t, log, box, light=False, matte_fn=None, quality=None, 
     wd = os.path.join(_work_setup(log), f'{stem[:40]}_{hashlib.md5(key.encode()).hexdigest()[:10]}')
     os.makedirs(wd, exist_ok=True)
     os.utime(wd)
-    done = [os.path.exists(f'{wd}/part_{i:04d}.mp4') for i in range(nchunk)]
+    done = [_saved(f'{wd}/part_{i:04d}.mp4') for i in range(nchunk)]
     if all(done):
         log('前回、切り抜きは全部できていました。1本につなぎます')
     elif any(done):
@@ -677,10 +897,11 @@ def make_vr_packed(path, t, log, box, light=False, matte_fn=None, quality=None, 
                                     '-an'] + enc_args + [loc], stdin=subprocess.PIPE)
             k = 0
             fr = None
+            io_ = _Ahead(dec, fb, pre + cnt, enc)
             try:
                 while k < pre + cnt:
-                    buf = dec.stdout.read(fb)
-                    if len(buf) < fb:
+                    buf = io_.get()
+                    if buf is None:
                         break
                     fr = np.frombuffer(buf, np.uint8).reshape(h, w, 3)
                     a = np.concatenate([matte_fn(0, fr[:, :half]), matte_fn(1, fr[:, half:])], axis=1)
@@ -688,7 +909,7 @@ def make_vr_packed(path, t, log, box, light=False, matte_fn=None, quality=None, 
                     am = ((a[0::2].astype(np.uint16) + a[1::2]) // 2).astype(np.uint8)       # 縦だけ半分に
                     if k <= pre:
                         continue        # 助走：切り抜きAIを慣らすだけで、動画には入れない
-                    enc.stdin.write(np.concatenate([fr, np.repeat(am[:, :, None], 3, axis=2)], axis=0).tobytes())
+                    io_.put(np.concatenate([fr, np.repeat(am[:, :, None], 3, axis=2)], axis=0).tobytes())
                     if a0 + k - pre == 1:
                         p = Image.fromarray(np.dstack([fr, a]), 'RGBA')
                         p.thumbnail((1440, 1440))
@@ -696,17 +917,22 @@ def make_vr_packed(path, t, log, box, light=False, matte_fn=None, quality=None, 
                 # 元の動画の終わりで少し足りなかったときは、最後のコマをくり返して長さをそろえる（音とずれないように）
                 if fr is not None:
                     while k - pre < cnt:
-                        enc.stdin.write(np.concatenate([fr, np.repeat(am[:, :, None], 3, axis=2)], axis=0).tobytes())
+                        io_.put(np.concatenate([fr, np.repeat(am[:, :, None], 3, axis=2)], axis=0).tobytes())
                         k += 1
             finally:
-                enc.stdin.close()
+                io_.close()
+                try:
+                    enc.stdin.close()
+                except Exception:
+                    pass
                 enc.wait()
+                dec.kill()                  # 読み終わっていれば何も起きない。途中で止まったときに、読む側が待ち続けないように
+                io_.t[0].join()
                 dec.stdout.close()
                 dec.wait()
-            if enc.returncode != 0 or fr is None:
+            if enc.returncode != 0 or fr is None or io_.err is not None:
                 raise RuntimeError('動画を書き出せませんでした（上に英語のエラーが出ていたら教えてください）')
-            shutil.copyfile(loc, part + '.tmp')          # 書き終わってから名前を付ける（途中で落ちても壊れた区切りが残らない）
-            os.replace(part + '.tmp', part)
+            _put(loc, part)                 # 最後まで書けたものだけを「できた」と数える（途中で落ちても壊れた区切りを使わない）
             done[i] = True
             prev = i
             n_new += 1
@@ -733,9 +959,271 @@ def make_vr_packed(path, t, log, box, light=False, matte_fn=None, quality=None, 
             raise RuntimeError(f'1本につなげませんでした（区切りは残っているので、もう一度実行すると続きから試せます）：{r.stderr[-400:]}')
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    mb = os.path.getsize(out) / 1048576
+    if save_dir:                                      # 保存できたのを確かめてから、途中の区切りを消す
+        base, k = os.path.basename(out)[:-len('_vr180_packed.mp4')], 1
+        dst = os.path.join(save_dir, f'{base}_vr180_packed.mp4')
+        while _saved(dst):                            # 同じ名前の動画があれば上書きしない
+            k += 1
+            dst = os.path.join(save_dir, f'{base}_{k}_vr180_packed.mp4')
+        log('できた動画を保存しています…')
+        _put(out, dst)
+        os.remove(out)
+        out = dst
     shutil.rmtree(wd, ignore_errors=True)             # できたので、途中の区切りは消す
-    log(f'完了しました：{out}（{os.path.getsize(out) / 1048576:.0f} MB）')
-    _download(out, log, box)
+    log(f'完了しました：{out}（{mb:.0f} MB）')
+    if not save_dir:
+        _download(out, log, box)
+    return out
+
+
+# =====================================================================
+# 夜にまとめて作る（VR180だけ）
+#   RunPod：content/upload にドラッグした動画を Global volume の「VR180/1_これから作る」に移し、順番に作って「2_できた動画」に入れる。
+#           全部終わったら Pod を消す。朝に別の Pod で morning() を実行して受け取る
+#   Colab ：マイドライブ/飛び出す写真ルーム_作業用 の「1_これから作る」に入れた動画を作り、「2_できた動画」に入れる。
+#           元の動画は「3_作り終わった元の動画」に移す（消さない）。全部終わったら接続を切る
+#   途中で Pod が消えても・Colab が切れても、次に同じように実行すれば続きから作る
+# =====================================================================
+NIGHT_MAX_MIN = 20      # 名前に「@時間」がない動画を、丸ごと作ってよい長さ（分）。これより長いものは飛ばす
+_IN, _OUT, _OLD = '1_これから作る', '2_できた動画', '3_作り終わった元の動画'
+
+
+def _night_root():
+    if _on_runpod():
+        return _gv_root()
+    if not os.path.isdir('/content/drive/MyDrive'):
+        from google.colab import drive
+        drive.mount('/content/drive')
+    return WORK_DRIVE
+
+
+def _videos(d):
+    return sorted(f for f in os.listdir(d) if f.lower().endswith(VIDEO_EXT) and not f.startswith('.')) if os.path.isdir(d) else []
+
+
+def _wait_upload(d, secs=15):
+    """ドラッグしている途中の動画がなくなるまで待つ"""
+    import time
+    last, same, told = None, time.time(), False
+    while True:
+        sig = [(f, os.path.getsize(os.path.join(d, f))) for f in _videos(d)]
+        # Jupyterが受け取っている途中のもの
+        if sig != last:
+            last, same = sig, time.time()
+        if not sig or time.time() - same >= secs:
+            return
+        if not told:
+            print('アップロードが終わっているか確かめています…', flush=True)
+            told = True
+        time.sleep(3)
+
+
+def _dir_size(d):
+    return sum(os.path.getsize(os.path.join(r_, f)) for r_, _, fs in os.walk(d) for f in fs)
+
+
+def night(quality='orig', ai=None, stop=True, volume_ok=False):
+    """「1_これから作る」の動画を全部作る。stop=True なら、終わったあと Pod を消す（Colabは接続を切る）
+    volume_ok：Global volume をつないだのに「見つからない」と出るときだけ True にする"""
+    global OUT_DIR, UPLOAD, WORK_DIR
+    import time
+    pod = _on_runpod()
+    if pod and not (_gv_ok() or volume_ok):
+        print('⚠ Global volume がつながっているか確かめられなかったので、始めませんでした。\n'
+              '  つながっていないと、Podを消したときに、できた動画もなくなります。\n'
+              '  ・つないでいない → 「Add volume」で Global volume をつないだ Pod を作り直してください\n'
+              '  ・たしかにつないだ → セルの中の Global_volumeをつないだ を True にして、もう一度実行してください')
+        return
+    root = _night_root()
+    din, dout, dold = (f'{root}/{x}' for x in (_IN, _OUT, _OLD))
+    for d in (din, dout, f'{root}/_途中') if pod else (din, dout, dold):
+        os.makedirs(d, exist_ok=True)
+    if pod:
+        WORK_DIR = f'{root}/_途中'
+        _pod_mark()
+    local, OUT_DIR, UPLOAD = '/content/night_in', '/content/night_out', False
+    os.makedirs(local, exist_ok=True)
+    os.makedirs(OUT_DIR, exist_ok=True)
+
+    lines, rec = [], f'{root}/記録_{time.strftime("%m-%d_%H%M", time.gmtime(time.time() + 9 * 3600))}.txt'
+
+    def log(m):
+        m = str(m)
+        print(m, flush=True)
+        lines.append(time.strftime('%H:%M ', time.gmtime(time.time() + 9 * 3600)) + m)
+
+    def save_log():
+        try:
+            with open(rec, 'w') as f:
+                f.write('\n'.join(lines) + '\n')
+        except Exception:
+            pass
+
+    if pod:                                 # ドラッグされた動画を Global volume に移す（8時間で Pod が消えても、次に続きから作れる）
+        up = '/content/upload'
+        _wait_upload(up)
+        for f in _videos(up):
+            p = os.path.join(up, f)
+            log(f'受け取っています：{f}（{os.path.getsize(p) / 1048576:.0f} MB）')
+            _put(p, os.path.join(din, f))
+            shutil.move(p, os.path.join(local, f))
+
+    names = _videos(din)
+    if pod:
+        broken = [f for f in names if not _saved(os.path.join(din, f))]
+        for f in broken:
+            log(f'⚠ 最後まで入っていないので飛ばします（もう一度入れてください）：{f}')
+        names = [f for f in names if f not in broken]
+    if not names:
+        print('作る動画がありません。' + ('左のファイル欄で content → upload を開いて動画をドラッグし、終わってからもう一度実行してください' if pod
+              else f'Googleドライブの「マイドライブ/飛び出す写真ルーム_作業用/{_IN}」に動画を入れて、もう一度実行してください'))
+        return                              # 何も入っていないときは、Podは消さない
+
+    jobs = []
+    for f in names:
+        try:
+            p = os.path.join(din, f)
+            w, h, _ = _probe(p)
+            dur, t = duration(p), time_from_name(f)
+            if w < 1.9 * h:
+                log(f'⚠ VR180ではなさそうなので飛ばします：{f}')
+            elif t is not None:
+                s = max(0.0, min(t, dur) - FULL_HALF)
+                jobs.append((f, (s, min(dur, t + FULL_HALF) - s)))
+            elif dur <= NIGHT_MAX_MIN * 60:
+                jobs.append((f, (0.0, dur)))
+            else:
+                log(f'⚠ {fmt(dur)} と長くて、作る場面が分からないので飛ばします（名前の最後に「@12分30秒」のように書くと、その前後1分を作ります）：{f}')
+        except Exception as e:
+            log(f'⚠ 開けないので飛ばします：{f}（{e}）')
+    if not jobs:
+        log('作れる動画がありませんでした')
+        save_log()
+        return
+    log(f'これから {len(jobs)} 本（合わせて {fmt(sum(j[1][1] for j in jobs))}）を作ります')
+    for i, (f, sp) in enumerate(jobs, 1):
+        log(f'  {i}. {f}（{fmt(sp[1])}）')
+    if stop:
+        log('全部終わったら、' + ('Podを自動で消します。ブラウザは閉じて大丈夫です' if pod
+            else '接続を自動で切ります。Colab Proでは、パソコンとこのページは開いたままにしてください（スリープもしないように）'))
+    save_log()
+
+    done, bad, t0, sec = [], [], time.time(), 0.0
+    try:
+        for i, (f, sp) in enumerate(jobs, 1):
+            log(f'―― {i} / {len(jobs)} 本目：{f}')
+            src, lp = os.path.join(din, f), os.path.join(local, f)
+            try:
+                if not (os.path.exists(lp) and os.path.getsize(lp) == os.path.getsize(src)):
+                    shutil.copyfile(src, lp)
+                out = make_vr_packed(lp, None, log, None, quality=quality, ai=ai, span=sp, save_dir=dout)
+                done.append(os.path.basename(out))
+                if pod:                     # アップロードした写しなので、場所を空けるために消す
+                    os.remove(src)
+                    if os.path.exists(src + '.ok'):
+                        os.remove(src + '.ok')
+                else:
+                    os.makedirs(dold, exist_ok=True)
+                    q, k = os.path.join(dold, f), 1
+                    while os.path.exists(q):
+                        k += 1
+                        q = os.path.join(dold, f'{os.path.splitext(f)[0]}_{k}{os.path.splitext(f)[1]}')
+                    shutil.move(src, q)
+            except Exception as e:
+                bad.append(f)
+                log(f'⚠ 作れませんでした（元の動画と途中までの分は残してあるので、次に実行すると続きから作ります）：{f}\n  {e}')
+            finally:
+                if os.path.exists(lp):
+                    os.remove(lp)
+            sec += sp[1]
+            left = sum(j[1][1] for j in jobs[i:])
+            if left:
+                log(f'残り {len(jobs) - i} 本・約 {(time.time() - t0) / sec * left / 60:.0f} 分')
+            save_log()
+    except KeyboardInterrupt:
+        log('■ で止めました。' + ('Podは消していません' if pod else '接続は切っていません') + '（もう一度実行すると続きから作ります）')
+        save_log()
+        return
+    log(f'おわりました：できた {len(done)} 本' + (f'・作れなかった {len(bad)} 本（{"、".join(bad)}）' if bad else '') +
+        f'・かかった時間 {(time.time() - t0) / 60:.0f} 分')
+    if pod:
+        gb = _dir_size(root) / 1024 ** 3
+        log(f'Global volume の動画：{gb:.1f} GB（AIと合わせて100GBまで無料）。パソコンに保存したら morning() で消してください')
+    save_log()
+    if stop:
+        _night_end(pod, log, save_log)
+
+
+def _night_end(pod, log, save_log):
+    import time
+    try:
+        os.sync()                           # 書き残しをディスクに送り出す
+        print('1分後に' + ('Podを消します' if pod else '接続を切ります') + '。やめるときは ■ を押してください', flush=True)
+        time.sleep(60)
+    except KeyboardInterrupt:
+        print('やめました。' + ('Podは動いたままです（料金がかかります）' if pod else '接続はつながったままです'))
+        return
+    if pod:
+        import runpod_env
+        runpod_env.delete_pod()
+        return
+    from google.colab import drive, runtime
+    try:
+        drive.flush_and_unmount(timeout_ms=30 * 60 * 1000)   # ドライブに送り終わるまで待つ
+    except Exception as e:
+        print(f'⚠ ドライブへの保存が終わったか確かめられなかったので、接続は切りませんでした（{e}）。ドライブに動画があるのを見てから切ってください')
+        return
+    runtime.unassign()
+
+
+def morning():
+    """できた動画のダウンロードのリンクと、保存できたものを消すボタンを出す（RunPod用）"""
+    if not _on_runpod():
+        print(f'できた動画は、Googleドライブの「マイドライブ/飛び出す写真ルーム_作業用/{_OUT}」にあります。そこから直接ダウンロードできます')
+        return
+    import runpod_env as R
+    from html import escape
+    from urllib.parse import quote
+    d = f'{_gv_root()}/{_OUT}'
+    vs = [f for f in _videos(d) if _saved(os.path.join(d, f))]
+    left = _videos(f'{_gv_root()}/{_IN}')
+    if left:
+        print(f'まだ作っていない（途中の）動画が {len(left)} 本あります。「夜にまとめて作る」をもう一度実行すると、続きから作ります')
+    if not vs:
+        print('できた動画はまだありません')
+        return
+    base = R._server()['base'].rstrip('/')
+    checks, rows = {}, []
+    for f in vs:
+        p = os.path.join(d, f)
+        checks[f] = W.Checkbox(description='保存できた', indent=False, layout=W.Layout(width='110px'))
+        rows.append(W.HBox([checks[f], W.HTML(f'<a href="{base}/files/{quote(R._rel(p))}?download=1" download="{escape(f)}" style="font-size:15px">'
+                                             f'⬇ {escape(f)}（{os.path.getsize(p) / 1048576:.0f} MB）</a>')]))
+    b1 = W.Button(description='印を付けた動画を消す', button_style='warning', layout=W.Layout(width='220px'))
+    b2 = W.Button(description='本当に消す', button_style='danger', layout=W.Layout(width='140px', display='none'))
+    msg = W.HTML('1本ずつ押してパソコンに保存し、開けるのを確かめたら「保存できた」に印を付けて消してください（無料の100GBを空けるため）')
+
+    def ask(_):
+        n = sum(c.value for c in checks.values())
+        b2.layout.display = '' if n else 'none'
+        msg.value = f'{n} 本を消します。消すと戻せません' if n else '消す動画に印を付けてください'
+
+    def go(_):
+        b2.layout.display = 'none'
+        n = 0
+        for f, c in checks.items():
+            if c.value and not c.disabled:
+                os.remove(os.path.join(d, f))
+                if os.path.exists(os.path.join(d, f + '.ok')):
+                    os.remove(os.path.join(d, f + '.ok'))
+                c.disabled = True
+                c.description = '消しました'
+                n += 1
+        msg.value = f'{n} 本を消しました'
+    b1.on_click(ask)
+    b2.on_click(go)
+    display(W.VBox(rows + [W.HBox([b1, b2]), msg]))
 
 
 def start(upload=False):

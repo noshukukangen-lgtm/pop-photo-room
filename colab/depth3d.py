@@ -211,7 +211,7 @@ def _ma2_model():
             # pip で入れると組み立てに失敗することがあるので、プログラムを取ってきてそのまま読み込む
             if not os.path.isdir(os.path.join(src, 'matanyone2')):
                 _run(['git', 'clone', '-q', '--depth', '1', 'https://github.com/pq-yang/MatAnyone2.git', src])
-            _run([sys.executable, '-m', 'pip', 'install', '-q', 'hydra-core>=1.3.2', 'omegaconf', 'einops'])
+            _run([sys.executable, '-m', 'pip', 'install', '-q', 'hydra-core>=1.3.2', 'omegaconf', 'einops', 'av', 'imageio', 'huggingface_hub', 'safetensors', 'tqdm', 'requests'])
             if src not in sys.path:
                 sys.path.insert(0, src)
             import importlib
