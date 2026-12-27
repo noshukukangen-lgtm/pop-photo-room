@@ -9,9 +9,11 @@
 #
 # ・動画は マイドライブ/kirinuki/input_videos に入れる（upload=True のときは不要）
 # ・ファイル名の最後に「@1分23秒」「@1時間2分3秒」「@1-23」のように書いておくと、その時間ですぐ作れる
-# ・書いていなければ、サムネイル（1分ごと → 前後1分を2秒ごと）で場面を選ぶ
+# ・長いまま作るときは、書いた時間が「終わり」（見どころ）で、その手前の4分を作る。長さは画面の「長さ（分）」で変えられる
+#   動画ごとに変えたいときは、うしろに「_6分」のように足す（例：運動会@16分30秒_6分.mp4）
+# ・書いていなければ、サムネイル（1分ごと → その前後を2秒ごと）で場面を選ぶ
 # ・ループ：選んだ時間をふくむ区間から、つなぎ目がきれいな範囲でできるだけ長い（2〜30秒）ループを自動で探す（カットはまたがない）
-# ・長いまま：選んだ時間の前後1分ずつ（切り出しツールで作ったクリップなら全部）を、音声つきでそのまま切り抜く
+# ・長いまま：選んだ時間で終わるように、その手前の4分（切り出しツールで作ったクリップなら全部）を、音声つきでそのまま切り抜く
 # ・VR180（左に左目・右に右目が並んだ動画）は、左右それぞれ人物を切り抜いて名前に「_vr180」を付ける
 #   VR180を長いままにすると、元の画質のまま「型紙つきの普通の動画（〜_vr180_packed.mp4）」にする
 #   VR180を長いままにするときは10秒ごとに区切って保存するので、途中で落ちても、同じ動画でもう一度実行すれば続きから作れる
@@ -35,7 +37,8 @@ FPS = 24                # 出力のコマ数
 MIN_LEN, MAX_LEN = 2.0, 30.0  # ループの長さ（秒）。つなぎ目がきれいな範囲で、できるだけ長くする
 LOOP_SLACK = 0.15       # 一番きれいなつなぎ目より、どれだけ差が大きくても「きれい」とみなすか（15%）
 FADE = 8                # 終わりを最初に溶け込ませるコマ数
-FULL_HALF = 60.0        # 長いまま：選んだ時間の前後、何秒ずつ使うか
+LEN_MIN = 4.0           # 長いまま：選んだ時間（終わり）の手前、何分使うか
+END_PAD = 1.0           # 「@16分30秒」なら、その1秒が終わるところまで入れる
 VIDEO_EXT = ('.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi')
 UPLOAD = False
 
@@ -131,10 +134,38 @@ def fmt(t):
     return f'{h}:{m:02d}:{s:02d}' if h else f'{m}:{s:02d}'
 
 
+_LEN = re.compile(r'(?<=[\d分秒間])\s*_\s*(\d+(?:\.\d+)?)\s*分間?$')     # 最後の「_6分」
+
+
+def _stem(name):
+    return unicodedata.normalize('NFKC', os.path.splitext(os.path.basename(name))[0]).strip()
+
+
+def len_from_name(name):
+    """「@16分30秒_6分」の「_6分」（長さ）を分で返す。なければ None"""
+    m = _LEN.search(_stem(name))
+    return float(m.group(1)) if m and float(m.group(1)) > 0 and time_from_name(name) is not None else None
+
+
+def clip_span(path, t, dur):
+    """長いまま作る範囲（始まりの秒, 長さの秒）。t が「終わり」（見どころ）で、その手前の LEN_MIN 分
+       切り出しツールで作ったクリップ（〜_16-30@4分00秒.mp4）は、もう切ってあるので丸ごと"""
+    named = time_from_name(path)
+    if named is not None and (dur <= 125 or
+                              (dur - named <= 10 and re.search(r'_\d+-\d{2}(?:-\d{2})?\s*@', _stem(path)))):
+        return 0.0, dur
+    L = (len_from_name(path) or LEN_MIN) * 60
+    if named is None and dur <= L:
+        return 0.0, dur
+    t = min(t, dur)
+    s = max(0.0, t - L)
+    return s, min(dur, t + END_PAD) - s
+
+
 def time_from_name(name):
     """ファイル名の最後の「@1分23秒」「@1時間2分3秒」「@83秒」「@1-23」「@1-02-03」を秒にする"""
     # 全角の「＠」「１」や、拡張子の前の空白があっても読めるようにそろえる
-    n = unicodedata.normalize('NFKC', os.path.splitext(name)[0]).strip()
+    n = _LEN.sub('', _stem(name)).strip()
     m = re.search(r'@\s*(?:(\d+)\s*時間)?\s*(?:(\d+)\s*分)?\s*(?:(\d+(?:\.\d+)?)\s*秒)?$', n)
     if m and any(m.groups()):
         h, mi, s = (float(x) if x else 0.0 for x in m.groups())
@@ -305,6 +336,7 @@ def _download(out, log, box):
 
 def make(path, t, log, box, vr=False):
     dur = duration(path)
+    t = min(t, max(0.0, dur - 3.0))         # 見どころが動画の終わりぎりぎりでも、ループを探せるように
     log(f'{fmt(t)} の前後で、きれいにループする区間を探しています…')
     s, L, d = find_loop(path, t, dur)
     log(f'{fmt(s)} から {L:.1f} 秒を使います（つなぎ目の差 {d:.1f}、小さいほどなめらか）')
@@ -339,8 +371,7 @@ def make_full(path, t, log, box, vr=False):
     """ループにせず、長いまま切り抜く（1コマずつ処理して、そのまま動画に流し込むのでメモリを食わない）"""
     import torch
     dur = duration(path)
-    s = max(0.0, t - FULL_HALF)
-    L = min(dur, t + FULL_HALF) - s
+    s, L = clip_span(path, t, dur)
     w, h = frame_size(path, s, _out_size(path, s, vr))
     if vr:
         w = (w // 4) * 4
@@ -779,7 +810,7 @@ class _Ahead:
 
 
 def make_vr_packed(path, t, log, box, light=False, matte_fn=None, quality=None, ai=None, span=None, save_dir=None):
-    """span：(始まりの秒, 長さの秒)。書かなければ t の前後1分ずつ
+    """span：(始まりの秒, 長さの秒)。書かなければ t で終わる手前の4分（clip_span）
     save_dir：できた動画を、パソコンにダウンロードする代わりに保存する場所。保存した場所を返す"""
     try:
         return _make_vr_packed(path, t, log, box, light, matte_fn, quality, ai, span, save_dir)
@@ -798,8 +829,7 @@ def _make_vr_packed(path, t, log, box, light, matte_fn, quality, ai, span, save_
     if span:
         s, L = max(0.0, span[0]), min(dur - max(0.0, span[0]), span[1])
     else:
-        s = max(0.0, t - FULL_HALF)
-        L = min(dur, t + FULL_HALF) - s
+        s, L = clip_span(path, t, dur)
     W0, H0, fps0 = _probe(path)
     fps = min(float(VR_FPS_MAX), fps0) if fps0 > 0 else 30.0
     quality = quality or ('light' if light else 'orig')
@@ -1023,11 +1053,13 @@ def _dir_size(d):
     return sum(os.path.getsize(os.path.join(r_, f)) for r_, _, fs in os.walk(d) for f in fs)
 
 
-def night(quality='orig', ai=None, stop=True, volume_ok=False):
+def night(quality='orig', ai=None, stop=True, volume_ok=False, minutes=None):
     """「1_これから作る」の動画を全部作る。stop=True なら、終わったあと Pod を消す（Colabは接続を切る）
     volume_ok：Global volume をつないだのに「見つからない」と出るときだけ True にする"""
-    global OUT_DIR, UPLOAD, WORK_DIR
+    global OUT_DIR, UPLOAD, WORK_DIR, LEN_MIN
     import time
+    if minutes:
+        LEN_MIN = float(minutes)
     pod = _on_runpod()
     if pod and not (_gv_ok() or volume_ok):
         print('⚠ Global volume がつながっているか確かめられなかったので、始めませんでした。\n'
@@ -1089,12 +1121,13 @@ def night(quality='orig', ai=None, stop=True, volume_ok=False):
             if w < 1.9 * h:
                 log(f'⚠ VR180ではなさそうなので飛ばします：{f}')
             elif t is not None:
-                s = max(0.0, min(t, dur) - FULL_HALF)
-                jobs.append((f, (s, min(dur, t + FULL_HALF) - s)))
+                sp = clip_span(p, t, dur)
+                log(f'・{f}：{fmt(sp[0])} から {fmt(sp[0] + sp[1])} まで')
+                jobs.append((f, sp))
             elif dur <= NIGHT_MAX_MIN * 60:
                 jobs.append((f, (0.0, dur)))
             else:
-                log(f'⚠ {fmt(dur)} と長くて、作る場面が分からないので飛ばします（名前の最後に「@12分30秒」のように書くと、その前後1分を作ります）：{f}')
+                log(f'⚠ {fmt(dur)} と長くて、作る場面が分からないので飛ばします（名前の最後に「@12分30秒」のように書くと、そこで終わる手前の{LEN_MIN:g}分を作ります）：{f}')
         except Exception as e:
             log(f'⚠ 開けないので飛ばします：{f}（{e}）')
     if not jobs:
@@ -1246,7 +1279,8 @@ def start(upload=False):
     go = W.Button(description='サムネイルを出す', button_style='primary')
     name_btn = W.Button(button_style='success', layout=W.Layout(width='300px'))
     vrc = W.Checkbox(description='VR180（左に左目・右に右目が並んだ動画）', indent=False)
-    full = W.Checkbox(description='長いまま（ループにしない。選んだ時間の前後1分ずつ・音声つき）', indent=False)
+    full = W.Checkbox(description='長いまま（ループにしない・音声つき。選んだ時間で終わる）', indent=False)
+    mins = W.BoundedFloatText(value=LEN_MIN, min=0.5, max=60, step=1, description='長さ（分）', layout=W.Layout(width='200px'))
     qual = W.Dropdown(options=[('元の画質（HEVC・横最大5760）', 'orig'), ('最大（HEVC・横6720。8Kの動画用の実験）', 'max'),
                                ('軽め（H.264・横2880。元の画質がカクつくとき）', 'light')],
                       description='VR180の画質', style={'description_width': 'initial'}, layout=W.Layout(width='560px'))
@@ -1263,7 +1297,13 @@ def start(upload=False):
     def path():
         return os.path.join(IN_DIR, dd.value)
 
+    def on_mins(_=None):
+        global LEN_MIN
+        LEN_MIN = float(mins.value)
+    mins.observe(on_mins, 'value')
+
     def on_opts(_=None):
+        mins.layout.display = '' if full.value else 'none'
         qual.layout.display = mai.layout.display = '' if (vrc.value and full.value) else 'none'
     vrc.observe(on_opts, 'value')
     full.observe(on_opts, 'value')
@@ -1299,7 +1339,7 @@ def start(upload=False):
         area.children = [W.HTML('サムネイルを作っています…')]
         times = list(np.arange(0, dur, 60.0 if long else 2.0))
         imgs = thumbs(p, times)
-        msg = '1分ごと。近い場面をクリックすると、前後1分を2秒ごとに出します' if long else '2秒ごと。欲しい場面をクリック'
+        msg = '1分ごと。近い場面をクリックすると、前後1分を2秒ごとに出します' if long else '2秒ごと。欲しい場面（長いままなら終わりにしたい場面）をクリック'
         area.children = [W.HTML(f'<b>{dd.value}</b>（{fmt(dur)}）：{msg}'), grid(times, imgs, level2 if long else confirm)]
 
     def level2(t):
@@ -1310,7 +1350,7 @@ def start(upload=False):
         imgs = thumbs(p, times)
         back = W.Button(description='← 戻る')
         back.on_click(level1)
-        area.children = [W.HBox([back, W.HTML(f'　{fmt(times[0])}〜{fmt(times[-1])}：2秒ごと。欲しい場面をクリック')]),
+        area.children = [W.HBox([back, W.HTML(f'　{fmt(times[0])}〜{fmt(times[-1])}：2秒ごと。欲しい場面（長いままなら終わりにしたい場面）をクリック')]),
                          grid(times, imgs, confirm)]
 
     def confirm(t):
@@ -1335,4 +1375,4 @@ def start(upload=False):
 
     go.on_click(level1)
     name_btn.on_click(lambda _: run(time_from_name(dd.value)))
-    display(W.VBox([W.HBox([dd, go, name_btn]), vrc, full, qual, mai, area, box]))
+    display(W.VBox([W.HBox([dd, go, name_btn]), vrc, full, mins, qual, mai, area, box]))

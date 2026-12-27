@@ -579,14 +579,12 @@ def encode_3d(frames, alpha, out, fps, log=print, loop=True):
     Image.fromarray(np.dstack([frames[0], alpha[0]]), 'RGBA').save(out.replace('.mp4', '_first.png'))
 
 
-def make_full_3d(path, t, log, box, half=None):
-    """長いまま（選んだ時間の前後1分ずつ・切り出しツールのクリップなら全部）を、音声つき・全部のコマで立体に。
+def make_full_3d(path, t, log, box):
+    """長いまま（選んだ時間で終わる手前の4分・切り出しツールのクリップなら全部。長さは画面で変えられる）を、音声つき・全部のコマで立体に。
     少しずつ読んで、そのまま動画に流し込むのでメモリを食わない"""
     import torch
-    half = lt.FULL_HALF if half is None else half
     dur = lt.duration(path)
-    s = max(0.0, t - half)
-    L = min(dur, t + half) - s
+    s, L = lt.clip_span(path, t, dur)
     _, _, fps0 = lt._probe(path)
     fps = min(float(FPS_MAX), fps0) if fps0 > 0 else 30.0
     w, h = _size(path, s)
