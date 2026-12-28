@@ -121,6 +121,8 @@ const PARAMS = A.PARAMS = [
     names:{ on:'ON', off:'OFF' } },
   { key:'beckon',   label:'手招きで呼ぶ',     options:['on','off'], def:'on',
     names:{ on:'ON', off:'OFF' } },
+  { key:'beckonSense', label:'手招きの反応',  options:['low','mid','high'], def:'mid',
+    names:{ low:'控えめ（3回）', mid:'ふつう', high:'敏感' } },
   { key:'beckonDist', label:'手招きで来る距離', min:0.15, max:1.0, step:0.05, def:0.3,
     fmt:v => Math.round(v*100) + 'cm' },
   { key:'palmHand', label:'手のひらのボタン', options:['left','both'], def:'left',

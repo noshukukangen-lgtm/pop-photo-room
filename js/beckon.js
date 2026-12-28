@@ -1,8 +1,12 @@
 // beckon.js — 写真を見ながら素手で手招きすると、その写真が目の前 30cm までスーッと寄ってくる
-//   ・手招きの見分け方：手を胸より上・顔より前に上げて、指（人差し指・中指・薬指）を2回曲げ伸ばしする（1.6秒以内）
+//   ・手招きの見分け方：手を顔の前（視界の中）に上げて、指（人差し指・中指・薬指）を続けて2回曲げ伸ばしする
 //     日本式（手のひらを下にして指をパタパタ）でも、手のひらを上にして指をクイクイでも、どちらでもよい
-//     人差し指・中指・薬指の3本とも曲げたときだけ数える（人差し指だけ曲げる「つまむ」動きは手招きにならない）
-//   ・呼ぶ写真：顔を向けている方向、または目から手招きしている手の方向にある写真（線から 20° 以内）。すでに 50cm より近い写真は呼ばない
+//   ・手招きに数えない動き（勝手に来ないように）：
+//     3本のうち1本でも曲がりが浅い（つまむ）・握ったまま止まる・腕ごと大きく動かしている・手を下ろしている・
+//     写真を持っている間と離した直後・パネルのボタンを指している間と直後・写真が飛んでいる間
+//     1枚呼んだあとは、いったん手招きをやめるまで次を数えない（招き続けて2枚目・3枚目が来ないように）
+//   ・どのくらい厳しく見るかは、調整パネル「手・表示」の「手招きの反応」（控えめ＝3回招く・ふつう・敏感）
+//   ・呼ぶ写真：顔を向けている方向、または目から手招きしている手の方向にある写真（線から 12° 以内。「手招きの反応」で変わる）。すでに 50cm より近い写真は呼ばない
 //   ・寄ってくる場所：目の前。写真のいちばん手前の所が目から 30cm（調整パネルで 15cm〜1m に変えられる）になるように止まる
 //     人物の写真なら、いちばん大きい顔がちょうど目の高さ・正面に来る
 //   ・角度：呼ぶ前に自分から見えていた角度のまま来る（傾き・左右の向き・あおむけ加減をリセットしない）。
@@ -17,16 +21,24 @@ const { photos, scene, camera, renderer } = A;
 
 const gap = () => A.settings.beckonDist || 0.30;   // 目から写真のいちばん手前までの距離（調整パネル「手招きで来る距離」）
 // 指の曲がりは、決まった角度ではなく「直前からどれだけ曲げたか・伸ばしたか」で数える（小さめの手招きや、伸ばしきらない手招きも拾う）
-const CURL_UP = 24, CURL_MIN = 52;     // 24°以上曲げて、52°を超えたら「曲げた」（つまむだけなら 3本の平均はここまで曲がらない）
-const CURL_DOWN = 18, OPEN_MAX = 72;   // 18°以上伸ばして、72°を下回ったら「伸ばした」
-const WINDOW = 2.0;            // この時間の中で2回曲げたら手招き
+//   up / min：これだけ曲げて、この角度を超えたら「曲げた」　down / open：これだけ伸ばして、この角度を下回ったら「伸ばした」（3本の平均）
+//   each：1本ずつでも、これより曲がっていること　n：曲げる回数　low：目からどれだけ下の手まで見るか　view：視線から手までの角度
+//   move：招いている間に手首が動いてよい距離　hold：曲げたまま止まってよい時間　gap：次に曲げるまでの時間　ang：写真を探す範囲
+const LEVELS = {
+  low:  { up: 34, min: 58, down: 24, open: 66, each: 46, n: 3, low: 0.45, view: 50, move: 0.15, hold: 0.7, gap: 0.9, ang: 8 },
+  mid:  { up: 28, min: 54, down: 20, open: 70, each: 40, n: 2, low: 0.50, view: 60, move: 0.20, hold: 0.8, gap: 1.1, ang: 12 },
+  high: { up: 24, min: 52, down: 18, open: 72, each: 0,  n: 2, low: 0.70, view: 85, move: 0.50, hold: 2.0, gap: 2.0, ang: 20 },
+};
+const lv = () => LEVELS[A.settings.beckonSense] || LEVELS.mid;
 const LOST = 0.35;             // 手を見失っても、この時間までは数えたのを忘れない（一瞬の見失いで最初からにならないように）
-const ANGLE = 20 * Math.PI / 180;
+const AFTER = 0.6;             // 写真を離した・パネルのボタンから外れたあと、数え始めるまでの時間
+const REST = 0.8;              // 1枚呼んだあと、これだけ指が止まったら次を数える
 
 const on = () => (A.settings.beckon || 'on') === 'on';
 
 let now = 0;
-const hs = [0, 1].map(() => ({ curled: false, closes: [], cool: 0, ext: null, seen: -9 }));
+const hs = [0, 1].map(() => ({ curled: false, closes: [], ext: null, seen: -9, busy: -9, since: 0, fmin: null, at: new THREE.Vector3() }));
+let mute = 0;                  // この時刻までは数えない（呼んだあと）
 const flights = new Map();     // 写真 → { p0, q0, p1, q1, t, dur }
 
 const eye = new THREE.Vector3(), fwd = new THREE.Vector3(), tmp = new THREE.Vector3(), c = new THREE.Vector3();
@@ -34,6 +46,7 @@ const eye = new THREE.Vector3(), fwd = new THREE.Vector3(), tmp = new THREE.Vect
 // 指の曲がり具合（度）：手の甲の骨の向きと、付け根から指先への向きの角度。人差し指・中指・薬指の平均
 //   伸ばしている：0〜25°くらい、手招きで曲げた：70〜150°くらい。手の大きさに関係なく測れる
 const va = new THREE.Vector3(), vb = new THREE.Vector3();
+const fc = [0, 0, 0];          // 1本ずつの曲がり
 function curlOf(i){
   let sum = 0, n = 0;
   for (const f of ['index', 'middle', 'ring']){
@@ -42,17 +55,23 @@ function curlOf(i){
     if (!mc || !pp || !tip) continue;
     va.subVectors(pp, mc); vb.subVectors(tip, pp);
     if (va.lengthSq() < 1e-8 || vb.lengthSq() < 1e-8) continue;
-    sum += va.angleTo(vb) * 180 / Math.PI; n++;
+    fc[n] = va.angleTo(vb) * 180 / Math.PI;
+    sum += fc[n]; n++;
   }
   return n === 3 ? sum / n : null;
 }
 
-function handRaised(i){
+const rel = new THREE.Vector3();        // 目から見た手首の位置
+function handRaised(i, L){
   const w = A.handJoint(i, 'wrist');
   if (!w) return false;
   camera.getWorldPosition(eye);
   camera.getWorldDirection(fwd);
-  return w.y > eye.y - 0.7 && tmp.copy(w).sub(eye).dot(fwd) > 0.08;
+  rel.copy(w).sub(eye);
+  if (!(rel.y > -L.low && rel.dot(fwd) > 0.08)) return false;
+  // 手が視界の中にあるか（中指の付け根で見る）
+  const k = A.handJoint(i, 'middle-finger-phalanx-proximal') || w;
+  return tmp.copy(k).sub(eye).angleTo(fwd) < L.view * Math.PI / 180;
 }
 
 // 呼ぶ写真を選ぶ
@@ -98,7 +117,7 @@ function lookedPhoto(i){
   if (hand){ const hd = hand.clone().sub(eye); if (hd.lengthSq() > 1e-4) rays.push(hd.normalize()); }
   // 線ごとにいちばん合う写真を探す。視線が写真の上を通っていれば視線を優先、次に手の線、どちらも外れていれば角度の小さい方
   const bests = rays.map(d => {
-    let best = null, bs = { a: ANGLE, dist: Infinity };
+    let best = null, bs = { a: lv().ang * Math.PI / 180, dist: Infinity };
     for (const m of photos){
       const u = m.userData;
       if (m.parent !== scene || !m.visible || u.splat || u.inParade || u.beckon) continue;
@@ -189,27 +208,49 @@ A.frameHooks.push(dt => {
   fly(dt);
   A.handUp = false;
   if (!renderer.xr.isPresenting || !on() || !A.handJoint) return;
-  A.handUp = handRaised(0) || handRaised(1) || flights.size > 0;     // 手を上げている間は、動画の入れ替えを待たせる（vidpool.js）
+  A.handUp = handRaised(0, LEVELS.high) || handRaised(1, LEVELS.high) || flights.size > 0;     // 手を上げている間は、動画の入れ替えを待たせる（vidpool.js）
+  const L = lv();
+  const reset = st => { st.closes.length = 0; st.curled = false; st.ext = null; st.fmin = null; };
   for (let i = 0; i < 2; i++){
     const st = hs[i];
+    // 写真をつまんでいる（どちらの手でも）・パネルのボタンを指している間と、その直後は数えない
+    if (A.heldBy && (A.heldBy(0) || A.heldBy(1)) || A.pointing && A.pointing(i)) st.busy = now;
+    if (now - st.busy < AFTER || flights.size){ reset(st); if (flights.size) mute = Math.max(mute, now + REST); continue; }
     const cu = curlOf(i);
-    const holding = !!(A.heldBy && A.heldBy(i));       // 写真をつまんでいる手は数えない
-    if (holding || cu === null || !handRaised(i)){
-      if (holding || now - st.seen > LOST){ st.closes.length = 0; st.curled = false; st.ext = null; }
+    if (cu === null || !handRaised(i, L)){
+      if (now - st.seen > LOST) reset(st);
       continue;
     }
     st.seen = now;
     if (st.ext === null) st.ext = cu;
+    if (!st.fmin) st.fmin = [...fc];
+    // 腕ごと動かしている（手を振る・物に手を伸ばす）なら、数え直す
+    if (st.closes.length && rel.distanceTo(st.at) > L.move) st.closes.length = 0;
     if (!st.curled){
       st.ext = Math.min(st.ext, cu);                    // いちばん伸びたところ
-      if (cu > st.ext + CURL_UP && cu > CURL_MIN){ st.curled = true; st.ext = cu; st.closes.push(now); }
+      for (let k = 0; k < 3; k++) st.fmin[k] = Math.min(st.fmin[k], fc[k]);
+      // 3本とも曲がったか（つまむ・指差しは、ほかの指の曲がり方がそろわない）
+      const all = fc.every((v, k) => v > L.each && v - st.fmin[k] > L.up * 0.5);
+      // つまむ動きは、人差し指だけが深く曲がる（薬指の曲げた量が、人差し指の6割に届かない）
+      const pinch = fc[2] - st.fmin[2] < (fc[0] - st.fmin[0]) * 0.6;
+      if (cu > st.ext + L.up && cu > L.min && !pinch && (all || !L.each)){
+        st.curled = true; st.ext = cu; st.since = now;
+        if (now < mute) mute = Math.max(mute, now + REST);            // 呼んだあとも招き続けている
+        else {
+          if (!st.closes.length) st.at.copy(rel);
+          st.closes.push(now);
+        }
+      }
     } else {
       st.ext = Math.max(st.ext, cu);                    // いちばん曲がったところ
-      if (cu < st.ext - CURL_DOWN && cu < OPEN_MAX){ st.curled = false; st.ext = cu; }
+      if (now - st.since > L.hold) st.closes.length = 0;              // 握ったまま
+      if (cu < st.ext - L.down && cu < L.open){ st.curled = false; st.ext = cu; st.fmin = [...fc]; st.since = now; }
     }
-    while (st.closes.length && now - st.closes[0] > WINDOW) st.closes.shift();
-    if (st.closes.length >= 2 && !st.curled && now > st.cool){
-      for (const s of hs){ s.closes.length = 0; s.cool = now + 1.0; }     // 両手で招いても、呼ぶのは1枚だけ
+    // 間があいたら数え直す
+    if (!st.curled && st.closes.length && now - st.closes[st.closes.length - 1] > L.gap) st.closes.length = 0;
+    if (st.closes.length >= L.n && !st.curled){
+      for (const s of hs) reset(s);                     // 両手で招いても、呼ぶのは1枚だけ
+      mute = now + REST;
       const m = lookedPhoto(i);
       if (m){ call(m); A.note && A.note('手招き：写真を呼びました'); }
       else A.note && A.note('呼びたい写真の方を向いてから手招きしてください');

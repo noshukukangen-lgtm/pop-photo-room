@@ -28,7 +28,7 @@ const PAGES = [
   { name:'写真', keys:['hires', 'lod', 'depth', 'relief', 'smooth', 'inflate', 'faceFit', 'tear', 'thresh', 'depthCut', 'back'] },
   { name:'動画・動き', keys:['vidBright', 'vidGamma', 'vidSat', 'follow', 'idle', 'parade', 'paradePause', 'walkSpd', 'stopSec', 'bobSpd', 'bobAmp'] },
   { name:'再生', pre:[{ type:'waveAll' }], keys:['waveMax', 'waveNear', 'waveFar', 'waveSec', 'bobSpd', 'bobAmp'] },
-  { name:'手・表示', keys:['handCut', 'handHole', 'handWide', 'handLen', 'bodyHole', 'fade', 'snap', 'poke', 'beckon', 'beckonDist', 'palmHand'] },
+  { name:'手・表示', keys:['handCut', 'handHole', 'handWide', 'handLen', 'bodyHole', 'fade', 'snap', 'poke', 'beckon', 'beckonSense', 'beckonDist', 'palmHand'] },
 ];
 // どのページにも入っていない項目（あとで増えたもの）は、最後のページに入れる
 {
@@ -725,6 +725,7 @@ function joint(h, name){
   return j && j.visible ? j.position : null;
 }
 A.handJoint = (i, name) => joint(hands[i], name);   // ほかの部品（vrseek.js）から指先の位置を見るため
+A.pointing = i => !!hoverIds[i] || A.uiPanels.some(p => p.mesh.visible && p.hoverIds && p.hoverIds[i]);   // その手でパネルのボタンを指しているか（beckon.js）
 A.heldBy = i => controllers[i].userData.held || null;   // その手でつまんでいる写真（wave.js の指の選択肢で使う）
 const handQ = new THREE.Quaternion();
 const hv = { a: new THREE.Vector3(), b: new THREE.Vector3(), n: new THREE.Vector3(), s: new THREE.Vector3(), f: new THREE.Vector3() };
