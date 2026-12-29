@@ -579,12 +579,12 @@ def encode_3d(frames, alpha, out, fps, log=print, loop=True):
     Image.fromarray(np.dstack([frames[0], alpha[0]]), 'RGBA').save(out.replace('.mp4', '_first.png'))
 
 
-def make_full_3d(path, t, log, box):
+def make_full_3d(path, t, log, box, span=None):
     """長いまま（選んだ時間で終わる手前の4分・切り出しツールのクリップなら全部。長さは画面で変えられる）を、音声つき・全部のコマで立体に。
     少しずつ読んで、そのまま動画に流し込むのでメモリを食わない"""
     import torch
     dur = lt.duration(path)
-    s, L = lt.clip_span(path, t, dur)
+    s, L = span or lt.clip_span(path, t, dur)
     _, _, fps0 = lt._probe(path)
     fps = min(float(FPS_MAX), fps0) if fps0 > 0 else 30.0
     w, h = _size(path, s)
@@ -722,8 +722,8 @@ def start(upload=True, depth=None, size=None, matte=None, face=None, quality=Non
     def make(path, t, log, box, vr=False):
         return orig_make(path, t, log, box, vr) if vr else make_loop_3d(path, t, log, box)
 
-    def make_full(path, t, log, box, vr=False):
-        return orig_full(path, t, log, box, vr) if vr else make_full_3d(path, t, log, box)
+    def make_full(path, t, log, box, vr=False, span=None):
+        return orig_full(path, t, log, box, vr, span) if vr else make_full_3d(path, t, log, box, span)
 
     lt.make, lt.make_full = make, make_full
     print('切り抜きAIと奥行きAIを準備しています…（初回は数分）')

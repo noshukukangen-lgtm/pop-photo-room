@@ -40,6 +40,7 @@ FADE = 8                # 終わりを最初に溶け込ませるコマ数
 LEN_MIN = 4.0           # 長いまま：選んだ時間（終わり）の手前、何分使うか
 END_PAD = 1.0           # 「@16分30秒」なら、その1秒が終わるところまで入れる
 VIDEO_EXT = ('.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi')
+WHOLE_MAX_MIN = 5       # 「この動画をまるごと使う」ボタンを出す動画の長さ（分）。長い元動画をまちがって丸ごと作らないように
 UPLOAD = False
 
 
@@ -367,11 +368,11 @@ def make(path, t, log, box, vr=False):
             'style="max-width:480px;max-height:480px;display:block"></video></div>'))
 
 
-def make_full(path, t, log, box, vr=False):
+def make_full(path, t, log, box, vr=False, span=None):
     """ループにせず、長いまま切り抜く（1コマずつ処理して、そのまま動画に流し込むのでメモリを食わない）"""
     import torch
     dur = duration(path)
-    s, L = clip_span(path, t, dur)
+    s, L = span or clip_span(path, t, dur)
     w, h = frame_size(path, s, _out_size(path, s, vr))
     if vr:
         w = (w // 4) * 4
@@ -1278,6 +1279,7 @@ def start(upload=False):
     dd = W.Dropdown(options=vids, description='動画', layout=W.Layout(width='560px'))
     go = W.Button(description='サムネイルを出す', button_style='primary')
     name_btn = W.Button(button_style='success', layout=W.Layout(width='300px'))
+    whole_btn = W.Button(button_style='success', layout=W.Layout(width='300px', display='none'))
     vrc = W.Checkbox(description='VR180（左に左目・右に右目が並んだ動画）', indent=False)
     full = W.Checkbox(description='長いまま（ループにしない・音声つき。選んだ時間で終わる）', indent=False)
     mins = W.BoundedFloatText(value=LEN_MIN, min=0.5, max=60, step=1, description='長さ（分）', layout=W.Layout(width='200px'))
@@ -1314,7 +1316,13 @@ def start(upload=False):
         if t is not None:
             name_btn.description = f'ファイル名の時間（{fmt(t)}）で作る'
         try:
-            w, h = frame_size(path(), 1, 64)
+            d = duration(path())
+        except Exception:
+            d = 0
+        whole_btn.layout.display = '' if 0 < d <= WHOLE_MAX_MIN * 60 else 'none'
+        whole_btn.description = f'この動画をまるごと使う（{fmt(d)}）'
+        try:
+            w, h = frame_size(path(), min(1, d / 2) if d else 1, 64)
             vrc.value = w >= 1.9 * h        # 横が縦の約2倍ならVR180とみなす（違えば外せる）
             full.value = vrc.value          # VR180は最初から「長いまま」
         except Exception:
@@ -1373,6 +1381,23 @@ def start(upload=False):
         except Exception as e:
             log(f'失敗しました：{e}')
 
+    def run_whole(_=None):
+        """場面を選ばず、動画の最初から最後まで作る（ループにしない・音声つき）"""
+        whole_btn.disabled = True           # 作っている間に2回押しても、2本作らないように
+        try:
+            p = path()
+            d = duration(p)
+            log(f'{dd.value} を、まるごと（{d:.1f} 秒）作ります')
+            if vrc.value:
+                make_vr_packed(p, d, log, box, quality=qual.value, ai=mai.value, span=(0.0, d))
+            else:
+                make_full(p, d, log, box, False, span=(0.0, d))
+        except Exception as e:
+            log(f'失敗しました：{e}')
+        finally:
+            whole_btn.disabled = False
+
     go.on_click(level1)
+    whole_btn.on_click(run_whole)
     name_btn.on_click(lambda _: run(time_from_name(dd.value)))
-    display(W.VBox([W.HBox([dd, go, name_btn]), vrc, full, mins, qual, mai, area, box]))
+    display(W.VBox([W.HBox([dd, go, name_btn]), whole_btn, vrc, full, mins, qual, mai, area, box]))
