@@ -41,6 +41,7 @@ LEN_MIN = 4.0           # 長いまま：選んだ時間（終わり）の手前
 END_PAD = 1.0           # 「@16分30秒」なら、その1秒が終わるところまで入れる
 VIDEO_EXT = ('.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi')
 WHOLE_MAX_MIN = 5       # 「この動画をまるごと使う」ボタンを出す動画の長さ（分）。長い元動画をまちがって丸ごと作らないように
+HINT_3D = True          # 普通の動画を選んだとき「video3d のほうが向いています」と出す（depth3d から開いたときは出さない）
 UPLOAD = False
 
 
@@ -1279,6 +1280,12 @@ def start(upload=False):
     dd = W.Dropdown(options=vids, description='動画', layout=W.Layout(width='560px'))
     go = W.Button(description='サムネイルを出す', button_style='primary')
     name_btn = W.Button(button_style='success', layout=W.Layout(width='300px'))
+    hint = W.HTML(layout=W.Layout(display='none'))
+    hint.value = ('<div style="background:#fff3cd;color:#664d03;padding:8px 12px;border-radius:6px;line-height:1.6">'
+                  '<b>普通の動画です。立体にするなら '
+                  + ('video3d_runpod.ipynb' if _on_runpod() else '<a href="https://colab.research.google.com/github/noshukukangen-lgtm/pop-photo-room/'
+                     'blob/main/colab/video3d_colab.ipynb" target="_blank">video3d_colab</a>')
+                  + ' のほうが向いています。</b><br>そちらは全部のコマで立体になります。ここで作ると、最初のコマの形のままの立体になります。</div>')
     whole_btn = W.Button(button_style='success', layout=W.Layout(width='300px', display='none'))
     vrc = W.Checkbox(description='VR180（左に左目・右に右目が並んだ動画）', indent=False)
     full = W.Checkbox(description='長いまま（ループにしない・音声つき。選んだ時間で終わる）', indent=False)
@@ -1306,6 +1313,7 @@ def start(upload=False):
 
     def on_opts(_=None):
         mins.layout.display = '' if full.value else 'none'
+        hint.layout.display = '' if HINT_3D and not vrc.value else 'none'
         qual.layout.display = mai.layout.display = '' if (vrc.value and full.value) else 'none'
     vrc.observe(on_opts, 'value')
     full.observe(on_opts, 'value')
@@ -1400,4 +1408,4 @@ def start(upload=False):
     go.on_click(level1)
     whole_btn.on_click(run_whole)
     name_btn.on_click(lambda _: run(time_from_name(dd.value)))
-    display(W.VBox([W.HBox([dd, go, name_btn]), whole_btn, vrc, full, mins, qual, mai, area, box]))
+    display(W.VBox([W.HBox([dd, go, name_btn]), hint, whole_btn, vrc, full, mins, qual, mai, area, box]))

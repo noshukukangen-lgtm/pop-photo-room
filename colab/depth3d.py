@@ -23,7 +23,7 @@ LIGHT_LONG = 1920        # 軽め（カクつくとき）：長い辺 1920・H.2
 QUALITY = 'orig'         # 'orig'（元の画質・おすすめ）か 'light'（軽め）
 FPS_MAX = 30             # コマ数の上限
 DEPTH_AI = 'pro2'        # 'pro2'（Depth Pro 2）か 'v2'（Depth Anything V2）
-PRO2_SIZE = 'l'          # Depth Pro 2 の大きさ：'s'（小）・'b'・'l'（大・おすすめ）・'h'（最大・遅くメモリも多い）
+PRO2_SIZE = 'l'          # Depth Pro 2 の大きさ：'s'（小）・'b'・'l'（大）・'h'（最大・おすすめ。遅くメモリも多い）
 PRO2_LONG = 1024         # Depth Pro 2 に渡すコマの長い辺。アプリに入る奥行きは画面の1/3〜1/4の細かさなので、これで十分
 _depth = None
 _pro2 = None
@@ -174,7 +174,7 @@ def depth_iter(frames, h, w):
                 for p in model.infer_video((tf(_pro2_input(f)) for f in frames), window=win, overlap=ov):
                     yield _inv(p['inverse_depth'], h, w)
         except torch.cuda.OutOfMemoryError:
-            raise RuntimeError('GPUのメモリが足りませんでした。セルの「大きさ」を1つ下げる（L→B）か、L4・A100で試してください')
+            raise RuntimeError('GPUのメモリが足りませんでした。セルの「大きさ」を1つ下げる（H→L、L→B）か、L4・A100で試してください')
     else:
         buf = []
         for f in frames:
@@ -726,6 +726,7 @@ def start(upload=True, depth=None, size=None, matte=None, face=None, quality=Non
         return orig_full(path, t, log, box, vr, span) if vr else make_full_3d(path, t, log, box, span)
 
     lt.make, lt.make_full = make, make_full
+    lt.HINT_3D = False
     print('切り抜きAIと奥行きAIを準備しています…（初回は数分）')
     load_matte()
     load_depth()
