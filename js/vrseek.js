@@ -10,6 +10,7 @@
 //       コントローラー：バーを指してトリガーを引いたまま、横に動かす
 //     動かしている間は、その場面の絵がすぐ見える。指を離すとそこから
 //   ・下のボタン：−1分 / −10秒 / ▶ 再生 / +10秒 / +1分
+//   ・いちばん下のボタン：傾き・向き・大きさ・距離感を元に戻す（10秒以内にもう一度押すと取り消し：video.js）
 //   ・プレイリストをつづけて再生しているときは、上に「前の動画」「次の動画」も出る（vrlist.js）
 //   ・歯車でメニューを閉じるとバーも消える（止めたまま）。もう一度「⏸」ボタンで再生
 import * as THREE from 'three';
@@ -17,7 +18,7 @@ const A = window.APP;
 const { scene, renderer } = A;
 const camera = A.camera;
 
-const PW = 1800, PH = 600;
+const PW = 1800, PH = 730;
 const W = 0.9;                                    // 横 90cm
 const cv = document.createElement('canvas'); cv.width = PW; cv.height = PH;
 const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
@@ -46,6 +47,7 @@ const BTNS = [
   });
 })();
 
+const RB = { x0: 480, x1: PW - 480, y0: 588, y1: 696 };       // 元に戻すボタン
 const LIST_BTNS = [{ id: 'lprev', text: '⏮ 前へ', x0: 430, x1: 650 }, { id: 'lnext', text: '次へ ⏭', x0: 670, x1: 890 }];
 const LB_Y0 = 40, LB_Y1 = 146;
 const listOn = () => !!(A.vrList && A.vrList.playing());
@@ -111,6 +113,11 @@ function draw(){
     g.fillStyle = b.play ? '#111' : '#fff'; g.font = 'bold 64px sans-serif'; g.textAlign = 'center';
     g.fillText(b.text, (b.x0 + b.x1) / 2, (BTN_Y0 + BTN_Y1) / 2 + 4);
   }
+  // 傾き・向き・大きさを元に戻す
+  const un = !!(A.vr180CanUndo && A.vr180CanUndo()), ron = (panelObj.hoverIds || []).includes('reset') || pokeHot === 'reset';
+  g.fillStyle = ron ? '#4a5a78' : '#2a3448'; rr(g, RB.x0, RB.y0, RB.x1 - RB.x0, RB.y1 - RB.y0, 28); g.fill();
+  g.fillStyle = un ? '#ffd23f' : '#fff'; g.font = 'bold 48px sans-serif'; g.textAlign = 'center';
+  g.fillText(un ? '↶ リセットを取り消す' : '⟲ 傾き・向き・大きさをリセット', (RB.x0 + RB.x1) / 2, (RB.y0 + RB.y1) / 2 + 4);
   tex.needsUpdate = true;
 }
 
@@ -120,6 +127,7 @@ function at(uv){
   const [x, y] = px(uv);
   if (y >= HIT_Y0 && y <= HIT_Y1 && x >= BX0 - 70 && x <= BX1 + 70) return 'bar';
   if (y >= BTN_Y0 && y <= BTN_Y1) for (const b of BTNS) if (x >= b.x0 && x <= b.x1) return b.id;
+  if (x >= RB.x0 && x <= RB.x1 && y >= RB.y0 && y <= RB.y1) return 'reset';
   if (listOn() && y >= LB_Y0 && y <= LB_Y1) for (const b of LIST_BTNS) if (x >= b.x0 && x <= b.x1) return b.id;
   return null;
 }
@@ -143,6 +151,7 @@ function seekTo(t, final){
 function press(id){
   const v = video();
   if (!v) return;
+  if (id === 'reset'){ A.resetVR180 && A.resetVR180(); draw(); return; }
   if (id === 'lprev' || id === 'lnext'){ userPaused = false; close(); if (id === 'lnext') A.vrList.next(); else A.vrList.prev(); return; }
   const b = BTNS.find(q => q.id === id);
   if (!b) return;

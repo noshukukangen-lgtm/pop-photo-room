@@ -711,7 +711,9 @@ $('videos').addEventListener('change', async e => {
 //   ・両手でつかんで広げる・縮めると、映像が大きく・小さくなる
 //   ・コントローラーなら、つかんだままスティック上下で距離感、左右で大きさ
 //   ・直した向き・大きさ・距離感は動画ごとに覚えておき、次に出したときもそのまま
-//   ・調整パネル「部屋」→「VR180の向き・距離感」の「元に戻す」で最初の状態に戻る
+//   ・元に戻す：手のひらの「リセット」ボタン、一時停止中のバーの下のボタン、調整パネル「部屋」→「VR180の向き・距離感」
+//       傾き・向き・大きさ・距離感が最初に戻り、映像の正面が、今向いている方向に来る
+//       まちがえて押したときは、10秒以内にもう一度押すと、押す前に戻る（つかんで直したあとは、また普通のリセットになる）
 // =====================================================================
 const ADJ_KEY = 'popVR180Adj';
 const readAdj = () => { try { return JSON.parse(localStorage.getItem(ADJ_KEY) || '{}'); } catch (e) { return {}; } };
@@ -746,9 +748,23 @@ function applyVRAdj(){
   if (L) L.rotation.y = a.sep;
   if (R) R.rotation.y = -a.sep;
 }
+const UNDO_MS = 10000;
+let undo = null;               // リセットする前の状態：{ vr, adj, baseYaw, until }
+A.vr180CanUndo = () => !!(undo && vr && undo.vr === vr && performance.now() < undo.until);
+// 元に戻す。直後（10秒以内）にもう一度呼ぶと、押す前に戻す
 A.resetVR180 = () => {
   if (!vr) return false;
-  vr.adj = { q: new THREE.Quaternion(), sep: 0, scale: 1 };
+  grabs[0] = grabs[1] = null; two = null;
+  if (A.vr180CanUndo()){
+    vr.adj = undo.adj; vr.baseYaw = undo.baseYaw; vr.needYaw = false;
+    undo = null;
+    A.note('VR180：リセットを取り消して、押す前に戻しました');
+  } else {
+    undo = { vr, adj: adjOf(), baseYaw: vr.baseYaw || 0, until: performance.now() + UNDO_MS };
+    vr.adj = { q: new THREE.Quaternion(), sep: 0, scale: 1 };
+    vr.needYaw = true;           // 映像の正面を、今向いている方向に合わせ直す
+    A.note('VR180の傾き・向き・大きさ・距離感を元に戻しました（10秒以内にもう一度押すと取り消し）');
+  }
   saveAdj();
   return true;
 };
@@ -780,6 +796,7 @@ function startGrab(i){
   const a = adjOf();
   const h = handState(i, {});
   if (!h) return;
+  undo = null;
   grabs[i] = { h0: h, q0: a.q.clone(), sep0: a.sep };
   const o = grabs[1 - i];
   if (o){
